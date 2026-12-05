@@ -1,0 +1,408 @@
+import './style.css'
+import { connect } from './api.js'
+import { groupShopping, historyTotals, isLow, mutationQueue } from './inventory.js'
+
+const app = document.querySelector('#app')
+const api = connect()
+const queue = mutationQueue()
+const state = { page: 'stock', homes: [], products: [], movements: [], members: [], months: 1, filter: '', busy: false }
+const labels = { stock: '在庫', shopping: '買い足し', history: '履歴', family: '家族' }
+const reasons = {
+  BAD_INPUT: '入力した名前や数を確認してください。',
+  BARCODE_EXISTS: 'このバーコードの商品は登録済みです。',
+  STOCK_INSUFFICIENT: '在庫が足りません。今の残りを確認してください。',
+  STOCK_LIMIT: '登録できる数の上限をこえています。',
+  INVITE_INVALID: '招待リンクが使えません。新しいリンクをもらってください。',
+  RECOVERY_INVALID: '復旧コードを確認してください。',
+  ALREADY_UNDONE: 'この記録はすでに取り消されています。',
+  NOT_ALLOWED: '操作するには、世帯に参加してください。',
+  PURCHASE_NOT_NEEDED: 'この商品は買い足し一覧から外れました。',
+}
+const date = new Intl.DateTimeFormat('ja-JP', { timeZone: 'Asia/Tokyo', dateStyle: 'medium', timeStyle: 'short' })
+const escape = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char])
+const button = (label, action, id = '', cls = '', aria = '') => `<button type="button" data-action="${action}" data-id="${escape(id)}" class="${cls}"${aria ? ` aria-label="${escape(aria)}"` : ''}>${label}</button>`
+const remaining = product => `のこり <strong class="quantity">${product.quantity}${escape(product.unit)}</strong>`
+const productById = id => state.products.find(product => product.id === id)
+const options = (values, selected) => values.map(([key, label]) => `<option value="${escape(key)}" ${String(key) === String(selected) ? 'selected' : ''}>${escape(label)}</option>`).join('')
+const storeName = product => (product.trip_store ?? product.default_store) || 'まだ決めていない'
+let scanner
+let refreshId = 0
+let lastQuickAction
+
+app.innerHTML = `<header><div class="mast"><h1>うちの在庫</h1><span id="home-name"></span></div><nav aria-label="メニュー"></nav></header>
+  <main id="content" tabindex="-1"><div class="message" id="message" role="status" aria-live="polite"></div><div id="screen"></div></main>
+  <dialog id="dialog" aria-labelledby="dialog-title"></dialog>`
+const screen = document.querySelector('#screen')
+const dialog = document.querySelector('#dialog')
+const message = document.querySelector('#message')
+const nav = document.querySelector('nav')
+
+function show(text, { error = false, undo, retry } = {}) {
+  message.classList.toggle('error', error)
+  message.replaceChildren(document.createTextNode(text))
+  if (undo || retry) {
+    const block = document.createElement('div')
+    block.innerHTML = undo ? button('取り消す', 'undo', undo) : button('同じ操作をもう一度送る', 'retry')
+    message.append(block)
+  }
+}
+
+function draw() {
+  const home = state.home
+  const focus = document.activeElement?.dataset
+  document.querySelector('#home-name').textContent = api?.isDemo ? 'おためし用' : home?.name || ''
+  nav.hidden = !home
+  const lowCount = state.products.filter(isLow).length
+  nav.innerHTML = home ? Object.entries(labels).map(([key, label]) => `<button type="button" data-action="page" data-id="${key}" ${key === state.page ? 'aria-current="page"' : ''}>${label}${key === 'shopping' && lowCount ? ` (${lowCount})` : ''}</button>`).join('') : ''
+  screen.innerHTML = !api ? '<h2>準備中です</h2><p>在庫の保存先を設定すると、家族で使えるようになります。</p>' : !home ? welcome() : ({ stock, shopping, history, family })[state.page]()
+  if (focus?.action) {
+    const next = [...app.querySelectorAll('[data-action]')].find(elem => elem.dataset.action === focus.action && elem.dataset.id === focus.id)
+    next?.focus({ preventScroll: true })
+  }
+}
+
+function welcome() {
+  return `<h2>家族で在庫を使う</h2>${state.invite ? '<p>招待リンクを受け取りました。表示名を入れると参加できます。</p>' : '<p>わが家の在庫を作るか、招待リンクで参加します。</p>'}
+    <div class="panel actions">${state.invite ? button('家族に参加する', 'join', '', 'primary') : button('わが家の在庫を作る', 'create-home', '', 'primary') + button('招待コードで参加', 'join') + button('管理者の復旧', 'recover')}</div>`
+}
+
+function stock() {
+  return `<div class="title-row"><div><h2>在庫</h2><p class="muted">買ったとき、予備を出したときに記録します。</p></div>${button('商品を追加', 'add', '', 'primary')}</div>
+    ${state.products.length ? `<ul class="stock-list">${state.products.map(product => `<li class="row"><div class="product-main"><h3>${escape(product.name)}</h3><div class="product-meta"><span>${remaining(product)}</span>${isLow(product) ? '<span class="low">そろそろ買い足し</span>' : ''}</div></div>
+      <div class="actions">${button('買った', 'purchase', product.id, 'primary', `${product.name}を買った`)}${button('使った', 'use', product.id, 'use', `${product.name}を使った`)}${button('まとめて', 'batch', product.id, '', `${product.name}をまとめて記録`)}${button('設定', 'settings', product.id, '', `${product.name}の設定`)}</div></li>`).join('')}</ul>` : '<p class="panel">商品を登録すると、ここにのこりの数が出ます。</p>'}`
+}
+
+function shopping() {
+  const groups = groupShopping(state.products)
+  return `<h2>買い足し</h2><p class="muted">買う場所が決まったら、今回の購入先を選べます。</p>${!groups.size ? '<p class="panel">今は買い足す物がありません。</p>' : [...groups].map(([store, products]) => `<section class="store"><h3>${escape(store)}</h3><ul class="stock-list">${products.map(product => `<li class="row"><div><strong>${escape(product.name)}</strong><br>${remaining(product)}</div><div class="actions">${button('購入先を選ぶ', 'store', product.id, '', `${product.name}の購入先を選ぶ`)}${button('届いた数を記録', 'arrived', product.id, 'primary', `${product.name}の届いた数を記録`)}</div></li>`).join('')}</ul></section>`).join('')}`
+}
+
+function history() {
+  const product = productById(state.statsProduct) || state.products[0]
+  const rows = state.movements.filter(row => !state.filter || row.product_id === state.filter)
+  const totals = historyTotals(state.movements.filter(row => row.product_id === product?.id), state.months)
+  const undone = new Set(state.movements.filter(row => row.kind === 'undo').map(row => row.reverses))
+  return `<h2>履歴と集計</h2>${product ? `<div class="filters"><label>集計する商品<select id="stats-product">${options(state.products.map(item => [item.id, item.name]), product.id)}</select></label><label>集計する期間<select id="stats-months">${options([[1, '過去1か月'], [6, '過去6か月'], [12, '過去1年']], state.months)}</select></label></div>
+    <div class="panel"><h3>${escape(product.name)}</h3><div class="stats"><p>買った数 <strong>${totals.purchase}${escape(product.unit)}</strong></p><p>使った数 <strong>${totals.use}${escape(product.unit)}</strong></p></div></div>
+    <label>履歴を表示<select id="history-product">${options([['', 'すべての商品'], ...state.products.map(item => [item.id, item.name])], state.filter)}</select></label>` : ''}
+    ${rows.length ? `<ul class="activity">${rows.map(row => {
+      const item = productById(row.product_id)
+      const kind = { purchase: '買った', use: '使った', initial: 'はじめの在庫', undo: '取り消し' }[row.kind]
+      return `<li><strong>${escape(item?.name)}　${row.quantity}${escape(item?.unit)}　${kind}${undone.has(row.id) ? '（取り消し済み）' : ''}</strong><br><span class="muted">${date.format(new Date(row.created_at))}　${escape(row.actor_name)}</span></li>`
+    }).join('')}</ul>` : '<p class="panel">まだ記録がありません。</p>'}`
+}
+
+function family() {
+  return `<h2>家族</h2>${state.homes.length > 1 ? `<label>使う世帯<select id="household">${options(state.homes.map(home => [home.id, home.name]), state.home.id)}</select></label>` : ''}
+    ${api.isDemo ? '<p class="panel">このおためし画面の記録は、このブラウザーに保存されます。</p>' : state.home.is_admin ? `<div class="panel">${button('招待リンクを作る', 'invite', '', 'primary')}<p class="help">1人ずつ招待します。リンクは1回使えます。</p></div>` : ''}
+    <ul class="activity">${state.members.map(member => `<li class="row"><span><strong>${escape(member.display_name)}</strong>${member.is_admin ? '（管理者）' : ''}${member.id === state.home.member_id ? '　自分' : ''}</span>${state.home.is_admin && !member.is_admin ? button('参加を解除', 'revoke', member.id) : ''}</li>`).join('')}</ul>
+    ${api.isDemo ? '' : `<div class="actions">${button('別の世帯に参加', 'join')}${button('別の世帯を作る', 'create-home')}${button('管理者の復旧', 'recover')}</div>`}`
+}
+
+function modal(title, fields, submit = '保存する') {
+  dialog.innerHTML = `<form class="form"><h2 id="dialog-title">${escape(title)}</h2>${fields}<p class="muted" id="dialog-help" role="status"></p><div class="actions"><button class="primary" type="submit">${submit}</button>${button('閉じる', 'close')}</div></form>`
+  dialog.showModal()
+  return dialog.querySelector('form')
+}
+
+function info(title, detail) {
+  dialog.innerHTML = `<h2 id="dialog-title">${escape(title)}</h2>${detail}<div class="actions help">${button('コピーする', 'copy', '', 'primary')}${button('閉じる', 'close')}</div><p id="dialog-help" role="status"></p>`
+  if (!dialog.open) dialog.showModal()
+}
+
+const input = (label, name, attrs = '') => `<label>${label}<input name="${name}" ${attrs}></label>`
+const textInput = (label, name, max, value = '', required = false) => input(label, name, `type="text" maxlength="${max}" value="${escape(value)}" ${required ? 'required' : ''}`)
+const numberInput = (label, name, min, value = '', required = false) => input(label, name, `type="number" inputmode="numeric" min="${min}" max="999999" step="1" value="${escape(value)}" ${required ? 'required' : ''}`)
+
+function formAction(form, fn) {
+  form.addEventListener('submit', async event => {
+    event.preventDefault()
+    if (state.busy) return
+    const data = new FormData(form)
+    try { await fn(data) } catch (error) { failure(error) }
+  })
+}
+
+function failure(error) {
+  const text = reasons[error.message] || '読み込みや保存ができませんでした。通信を確認して、もう一度試してください。'
+  if (dialog.open) dialog.querySelector('#dialog-help').textContent = text
+  else show(text, { error: true })
+}
+
+async function refresh(force = false) {
+  if (!state.home) return
+  const version = ++refreshId
+  const id = state.home.id
+  const data = await api.load(id)
+  if (version !== refreshId || id !== state.home?.id || (!force && (state.busy || dialog.open))) return
+  const stillMember = data.members.some(member => member.id === state.home.member_id)
+  if (!stillMember) {
+    await setHome()
+    show('この世帯への参加が終了しました。', { error: true })
+    return
+  }
+  if (Object.entries(data).some(([key, value]) => JSON.stringify(state[key]) !== JSON.stringify(value))) {
+    Object.assign(state, data)
+    draw()
+  }
+}
+
+async function setHome(id, explicit = false) {
+  state.homes = await api.homes(await api.session())
+  const selected = id || state.home?.id || localStorage.getItem('shyako-active-home')
+  const home = state.homes.find(item => item.id === selected) || state.homes[0]
+  if (home) localStorage.setItem('shyako-active-home', home.id)
+  if (explicit || home?.id !== state.home?.id) {
+    Object.assign(state, { page: 'stock', filter: '', statsProduct: '', products: [], movements: [], members: [], pending: null })
+    show('')
+  }
+  state.home = home
+  if (home) await refresh(true)
+  draw()
+}
+
+function setBusy(busy) {
+  state.busy = busy
+  document.querySelectorAll('[data-action], dialog button[type="submit"]').forEach(element => { element.disabled = busy })
+}
+
+async function send(action, formatter) {
+  if (state.busy) return
+  if (state.pending && state.pending.action !== action) {
+    if (dialog.open) dialog.close()
+    show('前の操作が保存されたか確認できません。同じ操作をもう一度送ってください。', { error: true, retry: true })
+    return
+  }
+  setBusy(true)
+  try {
+    const value = await queue.send(action, params => api.rpc(action.name, params))
+    state.pending = null
+    if (dialog.open) dialog.close()
+    const notice = formatter(value)
+    show(notice.text, notice)
+    try { await refresh(true) } catch { show(`${notice.text}　一覧を更新できませんでした。`, notice) }
+  } catch (error) {
+    if (error instanceof TypeError) {
+      state.pending = { action, formatter }
+      if (dialog.open) dialog.close()
+      show('保存されたか確認できません。同じ操作をもう一度送ってください。', { error: true, retry: true })
+    } else {
+      state.pending = null
+      failure(error)
+      await refresh(true).catch(() => {})
+    }
+  } finally { setBusy(false) }
+}
+
+function record(product, kind, quantity = 1) {
+  return send(queue.prepare('adjust_stock', { p_product_id: product.id, p_kind: kind, p_quantity: quantity }), value => ({
+    text: `${product.name}を${quantity}${product.unit}${kind === 'use' ? '使いました' : '買ったと記録しました'}。のこり${value.quantity}${product.unit}。${isLow({ ...product, quantity: value.quantity }) ? ' そろそろ買い足し。' : ''}`,
+    undo: value.movement_id,
+  }))
+}
+
+function addProduct() {
+  const form = modal('商品を追加', `${textInput('商品名', 'name', 100, '', true)}
+    <div class="grid">${textInput('数え方（例　箱、袋、個）', 'unit', 20, '', true)}${numberInput('いま家にある数', 'quantity', 0, 0, true)}</div>
+    <div class="grid">${numberInput('買い足しを知らせる残りの数', 'threshold', 0)}${textInput('いつもの購入先', 'store', 80)}</div>
+    ${textInput('バーコード番号（空欄でも登録できます）', 'barcode', 80)}
+    <div class="actions">${button('カメラで読み取る', 'scan')}</div><video muted playsinline hidden></video>`, '登録する')
+  function inspectBarcode() {
+    const barcode = form.elements.barcode.value.trim()
+    const match = barcode && state.products.find(product => product.barcode === barcode)
+    form.elements.barcode.setCustomValidity(match ? 'この商品はすでに登録されています。' : '')
+    form.querySelector('#dialog-help').textContent = match ? `登録済みの商品です。${match.name}（のこり${match.quantity}${match.unit}）` : ''
+  }
+  form.elements.barcode.addEventListener('input', inspectBarcode)
+  formAction(form, data => send(queue.prepare('create_product', {
+    p_household_id: state.home.id, p_name: data.get('name').trim(), p_unit: data.get('unit').trim(),
+    p_barcode: data.get('barcode').trim() || null, p_quantity: Number(data.get('quantity')),
+    p_threshold: data.get('threshold') === '' ? null : Number(data.get('threshold')), p_default_store: data.get('store').trim() || null,
+  }), () => ({ text: `${data.get('name')}を登録しました。` })))
+}
+
+async function scanBarcode() {
+  const form = dialog.querySelector('form')
+  const video = form.querySelector('video')
+  const control = form.querySelector('[data-action="scan"]')
+  if (scanner) return
+  if (!navigator.mediaDevices?.getUserMedia) {
+    form.querySelector('#dialog-help').textContent = 'カメラを使えません。バーコード番号を手入力できます。'
+    return
+  }
+  const scan = { controls: null }
+  scanner = scan
+  control.disabled = true
+  video.hidden = false
+  form.querySelector('#dialog-help').textContent = 'カメラにバーコードを向けてください。'
+  try {
+    const { BrowserMultiFormatOneDReader } = await import('@zxing/browser')
+    if (scanner !== scan) return
+    scan.controls = await new BrowserMultiFormatOneDReader().decodeFromConstraints({ audio: false, video: { facingMode: { ideal: 'environment' } } }, video, (result, _error, controls) => {
+      if (scanner !== scan || !result) return
+      controls.stop()
+      scanner = null
+      control.disabled = false
+      video.hidden = true
+      form.elements.barcode.value = result.getText()
+      form.elements.barcode.dispatchEvent(new Event('input'))
+      const help = form.querySelector('#dialog-help')
+      if (!help.textContent) help.textContent = 'バーコードを読み取りました。'
+    })
+    if (scanner !== scan) scan.controls.stop()
+  } catch {
+    if (scanner !== scan) return
+    scanner = null
+    video.hidden = true
+    control.disabled = false
+    form.querySelector('#dialog-help').textContent = 'カメラを開けませんでした。許可を確認するか、番号を手入力してください。'
+  }
+}
+
+function batch(product, kind = '') {
+  const type = kind ? '' : `<label>何を記録しますか<select name="kind">${options([['purchase', '買った'], ['use', '使った']], 'purchase')}</select></label>`
+  const form = modal(`${product.name}の記録`, `${type}${numberInput(`数（${escape(product.unit)}）`, 'quantity', 1, 1, true)}`)
+  formAction(form, data => record(product, kind || data.get('kind'), Number(data.get('quantity'))))
+}
+
+function purchaseSettings(product, thisTrip = false) {
+  const fields = thisTrip ? `<p>今の購入先は「${escape(storeName(product))}」です。</p><label>今回の購入先<select name="mode">${options([['default', 'いつもの購入先'], ['custom', '今回だけ別の店'], ['undecided', 'まだ決めていない']], product.trip_store === '' ? 'undecided' : product.trip_store ? 'custom' : 'default')}</select></label>${textInput('今回だけの店の名前', 'store', 80, product.trip_store || '')}` : `${numberInput('買い足しを知らせる残りの数', 'threshold', 0, product.threshold ?? '')}${textInput('いつもの購入先', 'store', 80, product.default_store || '')}`
+  const form = modal(thisTrip ? '購入先を選ぶ' : `${product.name}の設定`, fields)
+  formAction(form, async data => {
+    const store = data.get('store').trim()
+    const mode = data.get('mode')
+    if (mode === 'custom' && !store) {
+      dialog.querySelector('#dialog-help').textContent = '店の名前を入れてください。'
+      return
+    }
+    await simple(thisTrip ? 'set_trip_store' : 'update_product_settings', {
+      p_product_id: product.id,
+      ...(thisTrip ? { p_store: mode === 'custom' ? store : mode === 'undecided' ? '' : null } : { p_default_store: store || null, p_threshold: data.get('threshold') === '' ? null : Number(data.get('threshold')) }),
+    }, async () => {
+      dialog.close()
+      show(thisTrip ? '今回の購入先を保存しました。' : '設定を保存しました。')
+      await refresh(true)
+    })
+  })
+}
+
+async function simple(name, params, after, createSession = false) {
+  if (state.busy) return
+  setBusy(true)
+  try {
+    if (createSession) await api.session(true)
+    await after(await api.rpc(name, params))
+  } catch (error) { failure(error) } finally { setBusy(false) }
+}
+
+function changeHome(action) {
+  const flow = {
+    'create-home': ['わが家の在庫を作る', textInput('世帯の名前', 'home', 80, '', true), '作る', 'create_household'],
+    join: ['家族に参加する', state.invite ? '' : textInput('招待コード', 'invite', 200, '', true), '参加する', 'join_household'],
+    recover: ['管理者の復旧', textInput('復旧コード', 'recovery', 200, '', true), '復旧する', 'recover_household'],
+  }[action]
+  const [title, field, submit, rpc] = flow
+  const form = modal(title, `${field}${action === 'recover' ? '' : textInput('表示名', 'display', 60, '', true)}`, submit)
+  formAction(form, data => {
+    const display = { p_display_name: data.get('display')?.trim() }
+    const params = action === 'create-home' ? { p_name: data.get('home').trim(), ...display }
+      : action === 'join' ? { p_invite_code: state.invite || data.get('invite').trim(), ...display }
+        : { p_recovery_code: data.get('recovery').trim() }
+    return simple(rpc, params, async result => {
+      if (state.invite) {
+        state.invite = ''
+        window.history.replaceState(null, '', location.pathname + location.search)
+      }
+      dialog.close()
+      if (result.recovery_code) info('復旧コードを保存する', `<p>管理者のスマホが使えなくなったときに必要です。このスマホの外にも控えてください。</p><p><code>${escape(result.recovery_code)}</code></p>`)
+      await setHome(result.household_id, true)
+      show(action === 'join' ? '家族の在庫に参加しました。' : 'わが家の在庫を開きました。')
+    }, true)
+  })
+}
+
+async function invite() {
+  return simple('create_invite', { p_household_id: state.home.id }, async result => {
+    const url = new URL(location.href)
+    url.hash = new URLSearchParams({ invite: result.invite_code }).toString()
+    info('家族を招待する', `<p>このリンクを家族に送ってください。7日以内に1回使えます。</p><p><code>${escape(url.href)}</code></p><p class="muted">招待コード</p><p><code>${escape(result.invite_code)}</code></p>`)
+  })
+}
+
+function revoke(id) {
+  const member = state.members.find(item => item.id === id)
+  const form = modal('参加を解除する', `<p>${escape(member.display_name)}の参加を解除します。これまでの履歴は残ります。</p>`, '参加を解除する')
+  formAction(form, () => simple('revoke_member', { p_member_id: id }, async () => {
+    dialog.close()
+    show('参加を解除しました。')
+    await refresh(true)
+  }))
+}
+
+dialog.addEventListener('cancel', event => { if (state.busy) event.preventDefault() })
+dialog.addEventListener('close', () => { scanner?.controls?.stop(); scanner = null })
+
+app.addEventListener('click', async event => {
+  const target = event.target.closest('[data-action]')
+  if (!target || state.busy) return
+  const { action, id } = target.dataset
+  const product = productById(id)
+  try {
+    if (action === 'page') {
+      state.page = id
+      draw()
+      await refresh()
+    }
+    if (action === 'add') addProduct()
+    if (action === 'scan') await scanBarcode()
+    if (action === 'close') dialog.close()
+    if (action === 'purchase' || action === 'use') {
+      const at = performance.now()
+      if (lastQuickAction?.id === id && lastQuickAction.action === action && at - lastQuickAction.at < 500) return
+      lastQuickAction = { at, id, action }
+      await record(product, action)
+    }
+    if (action === 'batch' || action === 'arrived') batch(product, action === 'arrived' ? 'purchase' : '')
+    if (action === 'store' || action === 'settings') purchaseSettings(product, action === 'store')
+    if (action === 'undo') await send(queue.prepare('undo_stock', { p_movement_id: id }), () => ({ text: '記録を取り消しました。' }))
+    if (action === 'retry' && state.pending) await send(state.pending.action, state.pending.formatter)
+    if (['create-home', 'join', 'recover'].includes(action)) changeHome(action)
+    if (action === 'invite') await invite()
+    if (action === 'revoke') revoke(id)
+    if (action === 'copy') {
+      const code = dialog.querySelector('code')
+      try {
+        await navigator.clipboard.writeText(code.textContent)
+        dialog.querySelector('#dialog-help').textContent = 'コピーしました。'
+      } catch {
+        const range = document.createRange()
+        range.selectNodeContents(code)
+        const selection = window.getSelection()
+        selection.removeAllRanges()
+        selection.addRange(range)
+        dialog.querySelector('#dialog-help').textContent = '選んだ文字をコピーしてください。'
+      }
+    }
+  } catch (error) { failure(error) }
+})
+
+app.addEventListener('change', async event => {
+  const { id, value } = event.target
+  if (id === 'household') await setHome(value, true).catch(failure)
+  if (id === 'stats-product') { state.statsProduct = value; draw(); document.getElementById(id)?.focus() }
+  if (id === 'history-product') { state.filter = value; draw(); document.getElementById(id)?.focus() }
+  if (id === 'stats-months') { state.months = Number(value); draw(); document.getElementById(id)?.focus() }
+})
+
+function update() {
+  if (!document.hidden && !state.busy && !dialog.open) refresh().catch(() => {})
+}
+
+draw()
+if (api) {
+  state.invite = new URLSearchParams(location.hash.slice(1)).get('invite') || ''
+  setHome().then(() => { if (state.invite) changeHome('join') }).catch(failure)
+  document.addEventListener('visibilitychange', update)
+  window.addEventListener('online', update)
+  setInterval(update, 12000)
+}

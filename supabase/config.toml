@@ -1,0 +1,5 @@
+project_id = "shyako"
+
+[auth]
+site_url = "https://lishida-zin.github.io/shyako/"
+enable_anonymous_sign_ins = true

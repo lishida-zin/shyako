@@ -1,0 +1,75 @@
+:root {
+  color-scheme: light;
+  font-family: "BIZ UDPGothic", "UD Digi Kyokasho", Meiryo, "Yu Gothic", sans-serif;
+  color: #20333b;
+  background: #f3f6f5;
+  line-height: 1.65;
+  --paper: #fbfcf9;
+  --border: #aebfbe;
+  --ink: #20333b;
+  --quiet: #465c65;
+  --accent: #155348;
+  --mint: #dbece5;
+  --notice: #fff1d2;
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+button, input, select { font: inherit; }
+button, input, select { min-height: 46px; border: 1px solid var(--border); border-radius: 8px; }
+button { cursor: pointer; padding: .47rem .87rem; color: var(--ink); background: var(--paper); font-weight: 700; }
+button:hover { border-color: var(--accent); }
+button:disabled { opacity: .58; cursor: wait; }
+:focus-visible { outline: 3px solid #1c6484; outline-offset: 3px; }
+input, select { width: 100%; color: var(--ink); padding: .55rem .7rem; background: var(--paper); }
+h1, h2, h3, p { margin: 0; }
+h1 { font-size: 1.4rem; line-height: 1.35; letter-spacing: .025em; }
+h2 { font-size: clamp(1.5rem, 5vw, 2rem); line-height: 1.35; margin-bottom: .45rem; }
+h3 { font-size: 1.08rem; line-height: 1.45; }
+header { background: var(--paper); border-bottom: 1px solid var(--border); }
+.mast, main, nav { width: min(100% - 2rem, 45rem); margin-inline: auto; }
+.mast { padding: 1.05rem 0 .8rem; display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: .5rem; }
+.mast span, .muted { color: var(--quiet); }
+nav { display: flex; gap: .45rem; padding-bottom: .75rem; flex-wrap: wrap; }
+nav button { min-height: 44px; flex: 1 0 auto; }
+nav [aria-current="page"] { background: var(--mint); border-color: var(--accent); box-shadow: inset 0 -3px var(--accent); }
+main { padding: 1.8rem 0 4rem; }
+.skip { position: absolute; left: .5rem; top: .5rem; transform: translateY(-200%); }
+.skip:focus { transform: none; z-index: 3; background: var(--paper); padding: .5rem; }
+.title-row, .row, .actions { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .6rem; }
+.title-row { margin-bottom: 1rem; align-items: flex-start; }
+.actions { justify-content: flex-start; }
+.primary { color: #f8fbf7; background: var(--accent); border-color: var(--accent); }
+.use { background: #e7eef2; border-color: #9bafb9; }
+.stock-list, .activity { padding: 0; margin: 1rem 0; list-style: none; background: var(--paper); border: 1px solid var(--border); border-radius: 12px; }
+.stock-list li, .activity li { padding: .9rem 1rem; overflow-wrap: anywhere; }
+.stock-list li + li, .activity li + li { border-top: 1px solid var(--border); }
+.product-main { flex: 1 1 11rem; }
+.product-meta { display: flex; flex-wrap: wrap; gap: .35rem .7rem; align-items: baseline; margin-top: .25rem; }
+.quantity { font-size: 1.22rem; font-variant-numeric: tabular-nums; }
+.low { padding: .08rem .42rem; border: 1px solid #a07b2f; border-radius: 5px; background: var(--notice); color: #583c08; font-size: .85rem; font-weight: 700; }
+.panel, .message { padding: 1rem; border: 1px solid var(--border); border-radius: 10px; background: var(--paper); margin: .9rem 0; }
+.message { border-left: .25rem solid var(--accent); }
+.message:empty { display: none; }
+.message.error { border-color: #9c5131; background: var(--notice); }
+.message button { margin-top: .55rem; }
+.form { display: grid; gap: .85rem; }
+.form label { display: grid; gap: .22rem; font-weight: 700; }
+.form small { color: var(--quiet); font-weight: 400; }
+.form .grid, .filters { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr)); gap: .7rem; }
+.filters { margin-block: 1rem; }
+.filters label { font-weight: 700; }
+.store { margin-top: 1.3rem; }
+.store h3 { border-bottom: 2px solid var(--accent); padding: .35rem 0; }
+.stats { display: flex; gap: 1.3rem; flex-wrap: wrap; }
+dialog { width: min(100% - 1rem, 32rem); max-height: 92dvh; padding: 1rem; border: 1px solid var(--border); border-radius: 12px; color: var(--ink); background: var(--paper); }
+dialog::backdrop { background: #20333b9c; }
+dialog h2 { font-size: 1.35rem; margin-bottom: .75rem; }
+video { width: 100%; max-height: 30vh; background: #20333b; border-radius: 6px; }
+code { overflow-wrap: anywhere; user-select: all; }
+.help { margin-top: .7rem; }
+@media (max-width: 34rem) {
+  main { padding-top: 1.15rem; }
+  .product-main { flex-basis: 100%; }
+  .stock-list .actions { width: 100%; }
+  .stock-list .actions button { flex: 1 1 auto; }
+}

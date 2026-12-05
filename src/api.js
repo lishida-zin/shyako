@@ -1,0 +1,112 @@
+import { createClient } from '@supabase/supabase-js'
+import { isLow } from './inventory.js'
+
+export function connect() {
+  if (['localhost', '127.0.0.1'].includes(location.hostname) && new URLSearchParams(location.search).get('demo') === '1') return demo()
+  const url = import.meta.env.VITE_SUPABASE_URL
+  const key = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY
+  if (!url || !key) return null
+  const client = createClient(url, key)
+  async function result(query) {
+    const { data, error, status } = await query
+    if (error) {
+      if (status === 0 || status >= 500) throw new TypeError('NETWORK')
+      throw new Error(error.message)
+    }
+    return data
+  }
+  async function session(create = false) {
+    const { session: current } = await result(client.auth.getSession())
+    if (current || !create) return current
+    return (await result(client.auth.signInAnonymously())).session
+  }
+  async function pages(query) {
+    const rows = []
+    const batchSize = 500
+    for (let offset = 0; ; offset += batchSize) {
+      const next = await result(query().range(offset, offset + batchSize - 1))
+      rows.push(...next)
+      if (next.length < batchSize) return rows
+    }
+  }
+  return {
+    session,
+    async homes(current) {
+      if (!current) return []
+      const rows = await result(client.from('members').select('id,is_admin,display_name,households(id,name)').eq('user_id', current.user.id).eq('active', true))
+      return rows.map(row => ({ ...row.households, member_id: row.id, is_admin: row.is_admin, display_name: row.display_name }))
+    },
+    async load(id) {
+      const within = table => client.from(table).select('*').eq('household_id', id)
+      const [products, movements, members] = await Promise.all([
+        pages(() => within('products').order('name').order('id')),
+        pages(() => within('movements').order('created_at', { ascending: false }).order('id', { ascending: false })),
+        result(within('members').eq('active', true).order('display_name')),
+      ])
+      return { products, movements, members }
+    },
+    rpc(name, params) { return result(client.rpc(name, params)) },
+  }
+}
+
+function demo() {
+  const storageKey = 'shyako-demo-v1'
+  const defaultHome = { id: 'demo', name: 'サンプルの家', member_id: 'me', is_admin: true, display_name: 'ゆうすけ' }
+  const sample = [
+    ['paper', 'トイレットペーパー', 'パック', 1, 1, 'Amazon定期便'],
+    ['tissue', 'ティッシュ', '箱', 2, 1, null],
+    ['cleaner', 'お風呂の洗剤', '袋', 2, 1, '楽天'],
+    ['rice', 'お米', '袋', 1, 0, null],
+  ].map(([id, name, unit, quantity, threshold, default_store]) => ({ id, name, unit, quantity, threshold, default_store }))
+  const read = () => JSON.parse(localStorage.getItem(storageKey) || 'null') ?? {
+    products: sample, movements: [], members: [{ id: 'me', display_name: 'ゆうすけ', is_admin: true }], responses: {},
+  }
+  return {
+    isDemo: true,
+    async session() { return { user: { id: 'me' } } },
+    async homes() { return [defaultHome] },
+    async load() { return read() },
+    async rpc(name, p) {
+      const state = read()
+      if (state.responses[p.p_request_id]) return state.responses[p.p_request_id]
+      let product = state.products.find(row => row.id === p.p_product_id)
+      let movement
+      let response = {}
+      if (name === 'create_product') {
+        if (p.p_barcode && state.products.some(row => row.barcode === p.p_barcode)) throw new Error('BARCODE_EXISTS')
+        product = { id: crypto.randomUUID(), name: p.p_name, unit: p.p_unit, barcode: p.p_barcode, quantity: p.p_quantity, threshold: p.p_threshold, default_store: p.p_default_store }
+        state.products.push(product)
+        movement = { kind: 'initial', quantity: product.quantity }
+      }
+      if (name === 'adjust_stock') {
+        const delta = p.p_kind === 'use' ? -p.p_quantity : p.p_quantity
+        if (product.quantity + delta < 0) throw new Error('STOCK_INSUFFICIENT')
+        product.quantity += delta
+        movement = { kind: p.p_kind, quantity: p.p_quantity }
+      }
+      if (name === 'undo_stock') {
+        const original = state.movements.find(row => row.id === p.p_movement_id)
+        if (state.movements.some(row => row.reverses === original.id)) throw new Error('ALREADY_UNDONE')
+        product = state.products.find(row => row.id === original.product_id)
+        const delta = original.kind === 'purchase' ? -original.quantity : original.quantity
+        if (product.quantity + delta < 0) throw new Error('STOCK_INSUFFICIENT')
+        product.quantity += delta
+        movement = { kind: 'undo', quantity: original.quantity, reverses: original.id }
+      }
+      if (name === 'set_trip_store') product.trip_store = p.p_store
+      if (name === 'update_product_settings') {
+        product.threshold = p.p_threshold
+        product.default_store = p.p_default_store
+      }
+      if (product && !isLow(product)) product.trip_store = null
+      if (movement) {
+        const id = crypto.randomUUID()
+        state.movements.unshift({ ...movement, id, product_id: product.id, actor_name: 'ゆうすけ', created_at: new Date().toISOString() })
+        response = { movement_id: id, product_id: product.id, quantity: product.quantity }
+      }
+      if (p.p_request_id) state.responses[p.p_request_id] = response
+      localStorage.setItem(storageKey, JSON.stringify(state))
+      return response
+    },
+  }
+}

@@ -1,0 +1,11 @@
+node_modules/
+dist/
+coverage/
+.corepack-cache/
+.npm-cache/
+.pnpm-store/
+.env
+.env.*
+!.env.example
+supabase/.branches/
+supabase/.temp/
