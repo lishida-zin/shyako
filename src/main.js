@@ -1,3 +1,5 @@
+import '@fontsource/biz-udpgothic/400.css'
+import '@fontsource/biz-udpgothic/700.css'
 import './style.css'
 import { connect } from './api.js'
 import { groupShopping, historySummary, isLow, mutationQueue, undoPreview } from './inventory.js'
@@ -60,7 +62,7 @@ function draw() {
   document.querySelector('#home-name').textContent = api?.isDemo ? 'おためし用' : home?.name || ''
   nav.hidden = !home
   stockHeading.innerHTML = home && state.page === 'stock'
-    ? `<div class="title-row"><div><h2>在庫</h2><p class="muted">買ったとき、予備を出したときに記録します。</p></div>${button('商品を追加', 'add', '', 'primary')}</div>`
+    ? `<div class="title-row"><div><h2>在庫</h2><p class="muted">予備を出したら「使った」。</p></div>${button('商品を追加', 'add', '', 'add-product')}</div>`
     : ''
   const lowCount = state.products.filter(isLow).length
   nav.innerHTML = home ? Object.entries(labels).map(([key, label]) => `<button type="button" data-action="page" data-id="${key}" ${key === state.page ? 'aria-current="page"' : ''}>${label}${key === 'shopping' && lowCount ? ` (${lowCount})` : ''}</button>`).join('') : ''
@@ -78,8 +80,13 @@ function welcome() {
 
 function stock() {
   if (!state.products.length) return '<p class="panel">商品を登録すると、ここにのこりの数が出ます。</p>'
-  return `<ul class="stock-list">${state.products.map(product => `<li class="row"><div class="product-main"><h3>${escape(product.name)}</h3><div class="product-meta"><span>${remaining(product)}</span>${isLow(product) ? '<span class="low">そろそろ買い足し</span>' : ''}</div></div>
-    <div class="actions">${button('買った', 'purchase', product.id, 'primary', `${product.name}を買った`)}${button('使った', 'use', product.id, 'use', `${product.name}を使った`)}${button('まとめて', 'batch', product.id, '', `${product.name}をまとめて記録`)}${button('設定', 'settings', product.id, '', `${product.name}の設定`)}</div></li>`).join('')}</ul>`
+  return `<ul class="inventory-items">${state.products.map(product => `<li class="stock-item"><div class="product-main"><h3>${escape(product.name)}</h3><div class="product-meta"><span>${remaining(product)}</span>${isLow(product) ? '<strong class="low">そろそろ買い足し</strong>' : ''}</div></div>
+    <div class="stock-actions">
+      ${button('買った', 'purchase', product.id, 'primary daily-action', `${product.name}を買った`)}
+      ${button('使った', 'use', product.id, 'use daily-action', `${product.name}を使った`)}
+      ${button('まとめて記録', 'batch', product.id, 'secondary', `${product.name}をまとめて記録`)}
+      ${button('設定', 'settings', product.id, 'secondary', `${product.name}の設定`)}
+    </div></li>`).join('')}</ul>`
 }
 
 function shopping() {
@@ -123,7 +130,7 @@ function historyRecords() {
       const kind = movementLabel[record.kind]
       const canOpen = item && undoPreview(record, item.quantity, undone)
       return `<li class="row" id="record-${escape(record.id)}" tabindex="-1"><div><strong>${escape(item?.name)}　${record.quantity}${escape(item?.unit)}　${kind}${undone.has(record.id) ? '（取り消し済み）' : ''}</strong>${record.kind === 'purchase' && record.purchase_total_yen != null ? `　${yen(record.purchase_total_yen)}` : ''}<br><span class="muted">${at}　${escape(record.actor_name)}</span></div>
-        ${canOpen ? button('記録を取り消す', 'review-undo', record.id, '', `${item.name}の「${kind}」を取り消す。${at}`) : ''}</li>`
+        ${canOpen ? button('記録を取り消す', 'review-undo', record.id, 'danger-outline', `${item.name}の「${kind}」を取り消す。${at}`) : ''}</li>`
     }).join('')}</ul>` : '<p class="panel">まだ記録がありません。</p>'}`
 }
 
