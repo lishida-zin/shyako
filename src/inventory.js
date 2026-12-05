@@ -38,6 +38,7 @@ export function historySummary(records, months, now = new Date()) {
   let spending = 0
   let pricedQuantity = 0
   let pricedPurchases = 0
+  let registeredPurchases = 0
   let unpricedPurchases = 0
   const totals = { purchase: 0, use: 0 }
   for (const record of records) {
@@ -49,8 +50,9 @@ export function historySummary(records, months, now = new Date()) {
     spending += record.purchase_total_yen
     pricedQuantity += record.quantity
     pricedPurchases++
+    if (record.purchase_price_source === 'registered') registeredPurchases++
   }
-  return { ...totals, monthlyUse: totals.use / months, spending, averagePrice: pricedQuantity ? spending / pricedQuantity : null, unpricedPurchases, pricedPurchases }
+  return { ...totals, monthlyUse: totals.use / months, spending, averagePrice: pricedQuantity ? spending / pricedQuantity : null, unpricedPurchases, pricedPurchases, registeredPurchases }
 }
 
 export function mutationQueue() {

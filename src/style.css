@@ -54,13 +54,17 @@ main { padding: 1.8rem 0 4rem; }
 .primary { color: var(--light); background: var(--accent); border-color: var(--accent); }
 .use { color: var(--light); background: var(--use); border-color: var(--use); }
 .add-product { color: var(--light); background: var(--add); border-color: var(--add); min-height: 52px; }
+.stock-heading-actions { display: flex; gap: .55rem; }
+.batch-button { min-height: 52px; color: var(--add); border-color: var(--add); }
 .primary:hover, .use:hover, .add-product:hover, .danger:hover { filter: brightness(.92); }
 .inventory-items { list-style: none; display: grid; gap: .85rem; padding: 0; margin: 1rem 0; }
 .stock-item { display: grid; grid-template-columns: minmax(0, 1fr) minmax(15rem, 42%); gap: .85rem 1.2rem; align-items: center; padding: 1rem; background: var(--paper); border: 1px solid var(--border); border-radius: 10px; overflow-wrap: anywhere; }
 .stock-actions { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: .5rem; }
 .stock-actions button { min-width: 0; padding-inline: .45rem; overflow-wrap: anywhere; }
 .daily-action { min-height: 52px; font-size: 1.08rem; }
+.daily-action small { display: block; font-size: .875rem; }
 .secondary { color: var(--quiet); font-size: .9rem; }
+.stock-actions .item-settings { grid-column: 2; justify-self: end; min-width: 4.5rem; }
 .stock-list, .activity { padding: 0; margin: 1rem 0; list-style: none; background: var(--paper); border: 1px solid var(--border); border-radius: 12px; }
 .stock-list li, .activity li { padding: .9rem 1rem; overflow-wrap: anywhere; }
 .stock-list li + li, .activity li + li { border-top: 1px solid var(--border); }
@@ -80,6 +84,19 @@ main { padding: 1.8rem 0 4rem; }
 .form { display: grid; gap: .85rem; }
 .form label { display: grid; gap: .22rem; font-weight: 700; }
 .form small { color: var(--quiet); font-weight: 400; }
+.field-note { margin-top: .25rem; }
+.set-options, .batch-list { border: 1px solid var(--border); border-radius: 8px; }
+.set-options { padding: .45rem .75rem; }
+.set-options summary { cursor: pointer; font-weight: 700; padding-block: .2rem; }
+.set-options label { margin-top: .5rem; }
+.batch-list { list-style: none; margin: 0; padding: 0; max-height: 41dvh; overflow-y: auto; }
+.batch-list li { padding: .45rem .7rem; }
+.batch-list li + li { border-top: 1px solid var(--border); }
+.form .batch-select { grid-template-columns: 1.5rem minmax(0, 1fr); align-items: center; gap: .65rem; min-height: 46px; cursor: pointer; }
+.batch-select input { width: 1.25rem; height: 1.25rem; min-height: 0; margin: 0; accent-color: var(--accent); }
+.batch-remaining { display: block; font-size: .9rem; font-weight: normal; }
+.batch-quantity { margin-top: .4rem; }
+.form .batch-quantity[hidden] { display: none; }
 .form .grid, .filters { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr)); gap: .7rem; }
 .filters { margin-block: 1rem; }
 .filters label { font-weight: 700; }
@@ -106,7 +123,8 @@ code { overflow-wrap: anywhere; user-select: all; }
   nav { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.55fr) minmax(0, 1fr) minmax(0, 1fr); gap: .35rem; }
   nav button { min-width: 0; padding-inline: .24rem; font-size: .875rem; overflow-wrap: anywhere; }
   .stock-item { grid-template-columns: minmax(0, 1fr); }
-  .title-row .add-product { width: 100%; }
+  .stock-heading-actions { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); width: 100%; }
+  .stock-heading-actions button { min-width: 0; padding-inline: .35rem; overflow-wrap: anywhere; }
   .stock-list .actions { width: 100%; }
   .stock-list .actions button { flex: 1 1 auto; }
 }

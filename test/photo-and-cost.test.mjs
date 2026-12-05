@@ -23,7 +23,20 @@ test('購入額は金額入りの個数で加重平均し、未入力の購入�
   ].map(([id, kind, quantity, purchase_total_yen]) => ({ id, kind, quantity, purchase_total_yen, created_at }))
   records.push({ id: 'g', kind: 'undo', reverses: 'd', quantity: 2, created_at })
   const summary = historySummary(records, 6, new Date('2026-12-05T00:00:00Z'))
-  assert.deepEqual(summary, { purchase: 6, use: 9, monthlyUse: 1.5, spending: 700, averagePrice: 140, unpricedPurchases: 1, pricedPurchases: 3 })
+  assert.deepEqual(summary, { purchase: 6, use: 9, monthlyUse: 1.5, spending: 700, averagePrice: 140, unpricedPurchases: 1, pricedPurchases: 3, registeredPurchases: 0 })
+})
+
+test('取り消していない購入だけを、登録した値段で記録した件数に含める', () => {
+  const created_at = '2026-12-01T00:00:00Z'
+  const records = [
+    { id: 'a', kind: 'purchase', quantity: 1, purchase_total_yen: 0, purchase_price_source: 'registered', created_at },
+    { id: 'b', kind: 'purchase', quantity: 1, purchase_total_yen: 500, purchase_price_source: 'registered', created_at },
+    { id: 'c', kind: 'undo', reverses: 'b', quantity: 1, created_at },
+    { id: 'd', kind: 'purchase', quantity: 2, purchase_total_yen: 800, created_at },
+  ]
+  const summary = historySummary(records, 1, new Date('2026-12-05T00:00:00Z'))
+  assert.equal(summary.registeredPurchases, 1)
+  assert.equal(summary.spending, 800)
 })
 
 test('購入額の入力が一件もないと、1つあたりの平均は出さない', () => {

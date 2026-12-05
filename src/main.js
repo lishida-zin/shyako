@@ -15,6 +15,7 @@ const reasons = {
   BARCODE_EXISTS: 'このバーコードの商品は登録済みです。',
   STOCK_INSUFFICIENT: '在庫が足りません。今の残りを確認してください。',
   STOCK_LIMIT: '登録できる数の上限をこえています。',
+  PRICE_LIMIT: '購入額が上限をこえています。数や、いつもの値段を確認してください。',
   INVITE_INVALID: '招待リンクが使えません。新しいリンクをもらってください。',
   RECOVERY_INVALID: '復旧コードを確認してください。',
   ALREADY_UNDONE: 'この記録はすでに取り消されています。',
@@ -33,6 +34,7 @@ const cancelledRecords = () => new Set(state.movements.filter(row => row.kind ==
 const movementLabel = { purchase: '買った', use: '使った', initial: 'はじめの在庫', undo: '取り消し' }
 const options = (values, selected) => values.map(([key, label]) => `<option value="${escape(key)}" ${String(key) === String(selected) ? 'selected' : ''}>${escape(label)}</option>`).join('')
 const storeName = product => (product.trip_store ?? product.default_store) || 'まだ決めていない'
+const unitsPerPurchase = product => product.units_per_purchase ?? 1
 let scanner
 let refreshId = 0
 let lastQuickAction
@@ -62,7 +64,7 @@ function draw() {
   document.querySelector('#home-name').textContent = api?.isDemo ? 'おためし用' : home?.name || ''
   nav.hidden = !home
   stockHeading.innerHTML = home && state.page === 'stock'
-    ? `<div class="title-row"><div><h2>在庫</h2><p class="muted">予備を出したら「使った」。</p></div>${button('商品を追加', 'add', '', 'add-product')}</div>`
+    ? `<div class="title-row"><div><h2>在庫</h2><p class="muted">予備を出したら「使った」。</p></div><div class="stock-heading-actions">${state.products.length ? button('まとめて記録', 'batch-all', '', 'batch-button') : ''}${button('商品を追加', 'add', '', 'add-product')}</div></div>`
     : ''
   const lowCount = state.products.filter(isLow).length
   nav.innerHTML = home ? Object.entries(labels).map(([key, label]) => `<button type="button" data-action="page" data-id="${key}" ${key === state.page ? 'aria-current="page"' : ''}>${label}${key === 'shopping' && lowCount ? ` (${lowCount})` : ''}</button>`).join('') : ''
@@ -82,10 +84,9 @@ function stock() {
   if (!state.products.length) return '<p class="panel">商品を登録すると、ここにのこりの数が出ます。</p>'
   return `<ul class="inventory-items">${state.products.map(product => `<li class="stock-item"><div class="product-main"><h3>${escape(product.name)}</h3><div class="product-meta"><span>${remaining(product)}</span>${isLow(product) ? '<strong class="low">そろそろ買い足し</strong>' : ''}</div></div>
     <div class="stock-actions">
-      ${button('買った', 'purchase', product.id, 'primary daily-action', `${product.name}を買った`)}
+      ${button(`買った${unitsPerPurchase(product) > 1 ? `<small>${unitsPerPurchase(product)}${escape(product.unit)}増える</small>` : ''}`, 'purchase', product.id, 'primary daily-action', unitsPerPurchase(product) > 1 ? `${product.name}を買った。${unitsPerPurchase(product)}${product.unit}増える` : `${product.name}を買った`)}
       ${button('使った', 'use', product.id, 'use daily-action', `${product.name}を使った`)}
-      ${button('まとめて記録', 'batch', product.id, 'secondary', `${product.name}をまとめて記録`)}
-      ${button('設定', 'settings', product.id, 'secondary', `${product.name}の設定`)}
+      ${button('設定', 'settings', product.id, 'secondary item-settings', `${product.name}の設定`)}
     </div></li>`).join('')}</ul>`
 }
 
@@ -116,8 +117,9 @@ function historyStats() {
         <div><dt>1${escape(product.unit)}あたりの平均額</dt><dd>${totals.averagePrice == null ? '記録なし' : yen(totals.averagePrice)}</dd></div>
       </dl>
       ${totals.unpricedPurchases ? `<p class="muted">金額が空欄の購入${totals.unpricedPurchases}件は、金額の集計から外れています。</p>` : ''}
+      ${totals.registeredPurchases ? `<p class="muted">いつもの値段で記録した購入を${totals.registeredPurchases}件含みます。</p>` : ''}
     </div>
-    <p class="panel">家の購入額 <strong>${household.pricedPurchases ? yen(household.spending) : '記録なし'}</strong>${household.unpricedPurchases ? `<br><small class="muted">金額を入れた分の合計です。金額が空欄の購入は${household.unpricedPurchases}件です。</small>` : ''}</p>`
+    <p class="panel">家の購入額 <strong>${household.pricedPurchases ? yen(household.spending) : '記録なし'}</strong>${household.unpricedPurchases ? `<br><small class="muted">金額が空欄の購入は${household.unpricedPurchases}件です。</small>` : ''}${household.registeredPurchases ? `<br><small class="muted">いつもの値段で記録した購入を${household.registeredPurchases}件含みます。</small>` : ''}</p>`
 }
 
 function historyRecords() {
@@ -129,7 +131,8 @@ function historyRecords() {
       const at = date.format(new Date(record.created_at))
       const kind = movementLabel[record.kind]
       const canOpen = item && undoPreview(record, item.quantity, undone)
-      return `<li class="row" id="record-${escape(record.id)}" tabindex="-1"><div><strong>${escape(item?.name)}　${record.quantity}${escape(item?.unit)}　${kind}${undone.has(record.id) ? '（取り消し済み）' : ''}</strong>${record.kind === 'purchase' && record.purchase_total_yen != null ? `　${yen(record.purchase_total_yen)}` : ''}<br><span class="muted">${at}　${escape(record.actor_name)}</span></div>
+      const price = record.purchase_total_yen == null ? '' : `　${yen(record.purchase_total_yen)}${record.purchase_price_source === 'registered' ? '（いつもの値段）' : ''}`
+      return `<li class="row" id="record-${escape(record.id)}" tabindex="-1"><div><strong>${escape(item?.name)}　${record.quantity}${escape(item?.unit)}　${kind}${undone.has(record.id) ? '（取り消し済み）' : ''}</strong>${price}<br><span class="muted">${at}　${escape(record.actor_name)}</span></div>
         ${canOpen ? button('記録を取り消す', 'review-undo', record.id, 'danger-outline', `${item.name}の「${kind}」を取り消す。${at}`) : ''}</li>`
     }).join('')}</ul>` : '<p class="panel">まだ記録がありません。</p>'}`
 }
@@ -157,6 +160,10 @@ function info(title, detail) {
 const input = (label, name, attrs = '') => `<label>${label}<input name="${name}" ${attrs}></label>`
 const textInput = (label, name, max, value = '', required = false) => input(label, name, `type="text" maxlength="${max}" value="${escape(value)}" ${required ? 'required' : ''}`)
 const numberInput = (label, name, min, value = '', required = false) => input(label, name, `type="number" inputmode="numeric" min="${min}" max="999999" step="1" value="${escape(value)}" ${required ? 'required' : ''}`)
+const priceInput = (label, name, value = '') => input(label, name, `type="number" inputmode="numeric" min="0" max="999999999" step="1" value="${escape(value)}"`)
+const optionalNumber = value => value == null || value === '' ? null : Number(value)
+const registeredPrice = value => `<div>${priceInput('いつもの値段（円・空欄でもOK）', 'price', value ?? '')}<p class="muted field-note">「買った」1回分の値段です。</p></div>`
+const purchaseSize = (current = 1, unit = '') => `<details class="set-options"><summary>${current > 1 ? `セットで買う・1回で${current}${escape(unit)}増える` : 'セットで買うとき'}</summary>${numberInput('1回買うと増える数', 'pack-size', 1, current, true)}<p class="muted field-note">例　6ロール入りなら「6」。使うときは1つずつ減らせます。</p></details>`
 
 function formAction(form, fn) {
   form.addEventListener('submit', async event => {
@@ -168,7 +175,14 @@ function formAction(form, fn) {
 }
 
 function failure(error) {
-  const text = reasons[error.message] || '読み込みや保存ができませんでした。通信を確認して、もう一度試してください。'
+  let text = reasons[error.message] || '読み込みや保存ができませんでした。通信を確認して、もう一度試してください。'
+  if (error.message === 'STOCK_INSUFFICIENT' && error.details) {
+    try {
+      const detail = JSON.parse(error.details)
+      const product = productById(detail.product_id)
+      if (product) text = `${product.name}の在庫が足りません。今の残りは${detail.quantity}${product.unit}です。`
+    } catch { /* A single-item error can carry the remaining number instead. */ }
+  }
   if (dialog.open) dialog.querySelector('#dialog-help').textContent = text
   else show(text, { error: true })
 }
@@ -241,11 +255,13 @@ async function send(action, formatter) {
   } finally { setBusy(false) }
 }
 
-function record(product, kind, quantity = 1, total = null) {
+function record(product, kind, quantity = 1, total = null, quick = false) {
   const fields = { p_product_id: product.id, p_quantity: quantity }
-  const action = kind === 'purchase' ? queue.prepare('record_purchase', { ...fields, p_total_yen: total }) : queue.prepare('adjust_stock', { ...fields, p_kind: kind })
+  const action = quick && kind === 'purchase' ? queue.prepare('record_quick_purchase', { p_product_id: product.id })
+    : kind === 'purchase' ? queue.prepare('record_purchase', { ...fields, p_total_yen: total })
+      : queue.prepare('adjust_stock', { ...fields, p_kind: kind })
   return send(action, value => ({
-    text: `${product.name}を${quantity}${product.unit}${kind === 'use' ? '使いました' : '買ったと記録しました'}。のこり${value.quantity}${product.unit}。${isLow({ ...product, quantity: value.quantity }) ? ' そろそろ買い足し。' : ''}`,
+    text: `${product.name}を${value.quantity_added ?? quantity}${product.unit}${kind === 'use' ? '使いました' : '追加しました'}。のこり${value.quantity}${product.unit}。${isLow({ ...product, quantity: value.quantity }) ? ' そろそろ買い足し。' : ''}`,
   }))
 }
 
@@ -276,6 +292,7 @@ function addProduct() {
     </fieldset>
     ${textInput('商品名', 'name', 100, '', true)}
     <div class="grid">${textInput('数え方（例　箱、袋、個）', 'unit', 20, '', true)}${numberInput('いま家にある数', 'quantity', 0, 0, true)}</div>
+    ${registeredPrice()}${purchaseSize()}
     <div class="grid">${numberInput('買い足しを知らせる残りの数', 'threshold', 0)}${textInput('いつもの購入先', 'store', 80)}</div>
     ${textInput('バーコード番号（空欄でも登録できます）', 'barcode', 80)}
     <div class="actions">${button('バーコードを読む', 'scan')}</div><video muted playsinline hidden></video>`, '登録する')
@@ -287,10 +304,12 @@ function addProduct() {
     form.querySelector('#dialog-help').textContent = match ? `登録済みの商品です。${match.name}（のこり${match.quantity}${match.unit}）` : ''
   }
   form.elements.barcode.addEventListener('input', inspectBarcode)
-  formAction(form, data => send(queue.prepare('create_product', {
+  formAction(form, data => send(queue.prepare('create_product_with_price', {
     p_household_id: state.home.id, p_name: data.get('name').trim(), p_unit: data.get('unit').trim(),
     p_barcode: data.get('barcode').trim() || null, p_quantity: Number(data.get('quantity')),
-    p_threshold: data.get('threshold') === '' ? null : Number(data.get('threshold')), p_default_store: data.get('store').trim() || null,
+    p_threshold: optionalNumber(data.get('threshold')), p_default_store: data.get('store').trim() || null,
+    p_default_unit_price_yen: optionalNumber(data.get('price')),
+    p_units_per_purchase: Number(data.get('pack-size')),
   }), () => ({ text: `${data.get('name')}を登録しました。` })))
 }
 
@@ -430,29 +449,65 @@ async function scanBarcode() {
   }
 }
 
-function batch(product, kind = '') {
-  const type = kind ? '' : `<label>何を記録しますか<select name="kind">${options([['purchase', '買った'], ['use', '使った']], 'purchase')}</select></label>`
-  const price = kind === 'use' ? '' : `<div class="price-fields">${input('払った合計（円・空欄でもOK）', 'total', 'type="number" inputmode="numeric" min="0" max="999999999" step="1"')}<p class="muted price-preview" aria-live="polite"></p></div>`
-  const form = modal(`${product.name}の${kind === 'purchase' ? '購入' : '記録'}`, `${type}${numberInput(`数（${escape(product.unit)}）`, 'quantity', 1, 1, true)}${price}`)
+function recordDelivery(product) {
+  const form = modal(`${product.name}の購入`, `${numberInput(`届いた数（${escape(product.unit)}）`, 'quantity', 1, 1, true)}${priceInput('払った合計（円・空欄でもOK）', 'total')}<p class="muted price-preview" aria-live="polite"></p>`)
   function previewPrice() {
-    const fields = form.querySelector('.price-fields')
-    if (!fields) return
-    fields.hidden = form.elements.kind?.value === 'use'
-    form.elements.total.disabled = fields.hidden
     const total = form.elements.total.value
     const quantity = Number(form.elements.quantity.value)
-    fields.querySelector('.price-preview').textContent = !fields.hidden && total !== '' && quantity > 0 && form.elements.total.validity.valid
+    form.querySelector('.price-preview').textContent = total !== '' && quantity > 0 && form.elements.total.validity.valid
       ? `1${product.unit}あたり ${yen(Number(total) / quantity)}` : ''
   }
   form.addEventListener('input', previewPrice)
+  formAction(form, data => record(product, 'purchase', Number(data.get('quantity')), optionalNumber(data.get('total'))))
+}
+
+function recordTogether() {
+  const form = modal('まとめて記録', `<label>何を記録しますか<select name="kind">${options([['purchase', '買った'], ['use', '使った']], 'purchase')}</select></label>
+    <p class="muted">記録する商品を選んで、数を入れます。</p>
+    <ul class="batch-list">${state.products.map(product => `<li data-batch-product="${escape(product.id)}">
+      <label class="batch-select"><input type="checkbox" name="selected" value="${escape(product.id)}"><span><strong>${escape(product.name)}</strong><span class="muted batch-remaining">のこり ${product.quantity}${escape(product.unit)}</span></span></label>
+      <label class="batch-quantity" hidden><span class="batch-quantity-label"></span><input type="number" name="count-${escape(product.id)}" min="1" max="999999" step="1" inputmode="numeric" value="1" disabled required></label>
+      <p class="muted batch-effect" hidden></p>
+    </li>`).join('')}</ul>`, 'まとめて記録する')
+  const mode = form.elements.kind
+  const rows = [...form.querySelectorAll('[data-batch-product]')]
+  function updateRows() {
+    form.querySelector('[type="submit"]').textContent = mode.value === 'purchase' ? '買った分を記録する' : '使った分を記録する'
+    for (const row of rows) {
+      const selected = row.querySelector('input[type="checkbox"]').checked
+      const number = row.querySelector('input[type="number"]')
+      const product = productById(row.dataset.batchProduct)
+      const inPacks = mode.value === 'purchase' && unitsPerPurchase(product) > 1
+      number.disabled = !selected
+      row.querySelector('.batch-quantity').hidden = !selected
+      row.querySelector('.batch-quantity-label').textContent = `数（${inPacks ? 'セット' : product.unit}）`
+      number.setAttribute('aria-label', `${product.name}の数（${inPacks ? 'セット' : product.unit}）`)
+      const effect = row.querySelector('.batch-effect')
+      effect.hidden = !selected || !inPacks || !number.validity.valid
+      effect.textContent = effect.hidden ? '' : `${Number(number.value) * unitsPerPurchase(product)}${product.unit} 増えます。`
+    }
+  }
+  form.addEventListener('input', updateRows)
+  updateRows()
   formAction(form, data => {
-    const total = data.get('total')
-    return record(product, kind || data.get('kind'), Number(data.get('quantity')), total === '' || total == null ? null : Number(total))
+    const kind = data.get('kind')
+    const lines = data.getAll('selected').map(id => ({ product_id: id, quantity: Number(data.get(`count-${id}`)) }))
+    const help = form.querySelector('#dialog-help')
+    if (!lines.length) { help.textContent = '記録する商品を選んでください。'; return }
+    const shortage = kind === 'use' && lines.find(line => line.quantity > productById(line.product_id).quantity)
+    if (shortage) {
+      const product = productById(shortage.product_id)
+      help.textContent = `${product.name}の在庫が足りません。今の残りは${product.quantity}${product.unit}です。`
+      return
+    }
+    return send(queue.prepare('record_stock_batch', { p_household_id: state.home.id, p_kind: kind, p_lines: lines }), value => ({
+      text: `${value.count}種類の${kind === 'purchase' ? '購入' : '使用'}をまとめて記録しました。`,
+    }))
   })
 }
 
 function purchaseSettings(product, thisTrip = false) {
-  const fields = thisTrip ? `<p>今の購入先は「${escape(storeName(product))}」です。</p><label>今回の購入先<select name="mode">${options([['default', 'いつもの購入先'], ['custom', '今回だけ別の店'], ['undecided', 'まだ決めていない']], product.trip_store === '' ? 'undecided' : product.trip_store ? 'custom' : 'default')}</select></label>${textInput('今回だけの店の名前', 'store', 80, product.trip_store || '')}` : `${numberInput('買い足しを知らせる残りの数', 'threshold', 0, product.threshold ?? '')}${textInput('いつもの購入先', 'store', 80, product.default_store || '')}`
+  const fields = thisTrip ? `<p>今の購入先は「${escape(storeName(product))}」です。</p><label>今回の購入先<select name="mode">${options([['default', 'いつもの購入先'], ['custom', '今回だけ別の店'], ['undecided', 'まだ決めていない']], product.trip_store === '' ? 'undecided' : product.trip_store ? 'custom' : 'default')}</select></label>${textInput('今回だけの店の名前', 'store', 80, product.trip_store || '')}` : `${registeredPrice(product.default_unit_price_yen)}${purchaseSize(unitsPerPurchase(product), product.unit)}${numberInput('買い足しを知らせる残りの数', 'threshold', 0, product.threshold ?? '')}${textInput('いつもの購入先', 'store', 80, product.default_store || '')}`
   const form = modal(thisTrip ? '購入先を選ぶ' : `${product.name}の設定`, fields)
   formAction(form, async data => {
     const store = data.get('store').trim()
@@ -461,9 +516,12 @@ function purchaseSettings(product, thisTrip = false) {
       dialog.querySelector('#dialog-help').textContent = '店の名前を入れてください。'
       return
     }
-    await simple(thisTrip ? 'set_trip_store' : 'update_product_settings', {
+    await simple(thisTrip ? 'set_trip_store' : 'update_product_settings_with_price', {
       p_product_id: product.id,
-      ...(thisTrip ? { p_store: mode === 'custom' ? store : mode === 'undecided' ? '' : null } : { p_default_store: store || null, p_threshold: data.get('threshold') === '' ? null : Number(data.get('threshold')) }),
+      ...(thisTrip ? { p_store: mode === 'custom' ? store : mode === 'undecided' ? '' : null } : {
+        p_default_store: store || null, p_threshold: optionalNumber(data.get('threshold')),
+        p_default_unit_price_yen: optionalNumber(data.get('price')), p_units_per_purchase: Number(data.get('pack-size')),
+      }),
     }, async () => {
       dialog.close()
       show(thisTrip ? '今回の購入先を保存しました。' : '設定を保存しました。')
@@ -543,14 +601,14 @@ app.addEventListener('click', async event => {
     if (action === 'add') addProduct()
     if (action === 'scan') await scanBarcode()
     if (action === 'close') dialog.close()
-    if (action === 'purchase') batch(product, 'purchase')
-    if (action === 'use') {
+    if (action === 'purchase' || action === 'use') {
       const at = performance.now()
       if (lastQuickAction?.id === id && lastQuickAction.action === action && at - lastQuickAction.at < 500) return
       lastQuickAction = { at, id, action }
-      await record(product, action)
+      await record(product, action, 1, null, true)
     }
-    if (action === 'batch' || action === 'arrived') batch(product, action === 'arrived' ? 'purchase' : '')
+    if (action === 'batch-all') recordTogether()
+    if (action === 'arrived') recordDelivery(product)
     if (action === 'store' || action === 'settings') purchaseSettings(product, action === 'store')
     if (action === 'history-mode') { state.historyMode = id; draw() }
     if (action === 'review-undo') reviewUndo(id)
