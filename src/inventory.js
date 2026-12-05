@@ -12,6 +12,12 @@ export function groupShopping(products) {
   return groups
 }
 
+export function undoPreview(record, quantity, undone) {
+  if (!record || !['purchase', 'use'].includes(record.kind) || undone.has(record.id)) return null
+  const after = quantity + (record.kind === 'purchase' ? -record.quantity : record.quantity)
+  return { before: quantity, after, blocked: after < 0 || after > 9_999_999 }
+}
+
 export function historyTotals(records, months, now = new Date()) {
   const { purchase, use } = historySummary(records, months, now)
   return { purchase, use }

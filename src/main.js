@@ -1,12 +1,12 @@
 import './style.css'
 import { connect } from './api.js'
-import { groupShopping, historySummary, isLow, mutationQueue } from './inventory.js'
+import { groupShopping, historySummary, isLow, mutationQueue, undoPreview } from './inventory.js'
 import { packagePhoto, readPackagePhoto, requestPhotoSuggestion } from './photo.js'
 
 const app = document.querySelector('#app')
 const api = connect()
 const queue = mutationQueue()
-const state = { page: 'stock', homes: [], products: [], movements: [], members: [], months: 1, filter: '', busy: false }
+const state = { page: 'stock', historyMode: 'records', homes: [], products: [], movements: [], members: [], months: 1, filter: '', busy: false }
 const labels = { stock: '在庫', shopping: '買い足し', history: '履歴', family: '家族' }
 const reasons = {
   BAD_INPUT: '入力した名前や数を確認してください。',
@@ -27,6 +27,8 @@ const escape = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': 
 const button = (label, action, id = '', cls = '', aria = '') => `<button type="button" data-action="${action}" data-id="${escape(id)}" class="${cls}"${aria ? ` aria-label="${escape(aria)}"` : ''}>${label}</button>`
 const remaining = product => `のこり <strong class="quantity">${product.quantity}${escape(product.unit)}</strong>`
 const productById = id => state.products.find(product => product.id === id)
+const cancelledRecords = () => new Set(state.movements.filter(row => row.kind === 'undo').map(row => row.reverses))
+const movementLabel = { purchase: '買った', use: '使った', initial: 'はじめの在庫', undo: '取り消し' }
 const options = (values, selected) => values.map(([key, label]) => `<option value="${escape(key)}" ${String(key) === String(selected) ? 'selected' : ''}>${escape(label)}</option>`).join('')
 const storeName = product => (product.trip_store ?? product.default_store) || 'まだ決めていない'
 let scanner
@@ -34,19 +36,20 @@ let refreshId = 0
 let lastQuickAction
 
 app.innerHTML = `<header><div class="mast"><h1>うちの在庫</h1><span id="home-name"></span></div><nav aria-label="メニュー"></nav></header>
-  <main id="content" tabindex="-1"><div class="message" id="message" role="status" aria-live="polite"></div><div id="screen"></div></main>
+  <main id="content" tabindex="-1"><div id="stock-heading"></div><div class="message" id="message" role="status" aria-live="polite"></div><div id="screen"></div></main>
   <dialog id="dialog" aria-labelledby="dialog-title"></dialog>`
 const screen = document.querySelector('#screen')
+const stockHeading = document.querySelector('#stock-heading')
 const dialog = document.querySelector('#dialog')
 const message = document.querySelector('#message')
 const nav = document.querySelector('nav')
 
-function show(text, { error = false, undo, retry } = {}) {
+function show(text, { error = false, retry } = {}) {
   message.classList.toggle('error', error)
   message.replaceChildren(document.createTextNode(text))
-  if (undo || retry) {
+  if (retry) {
     const block = document.createElement('div')
-    block.innerHTML = undo ? button('取り消す', 'undo', undo) : button('同じ操作をもう一度送る', 'retry')
+    block.innerHTML = button('同じ操作をもう一度送る', 'retry')
     message.append(block)
   }
 }
@@ -56,6 +59,9 @@ function draw() {
   const focus = document.activeElement?.dataset
   document.querySelector('#home-name').textContent = api?.isDemo ? 'おためし用' : home?.name || ''
   nav.hidden = !home
+  stockHeading.innerHTML = home && state.page === 'stock'
+    ? `<div class="title-row"><div><h2>在庫</h2><p class="muted">買ったとき、予備を出したときに記録します。</p></div>${button('商品を追加', 'add', '', 'primary')}</div>`
+    : ''
   const lowCount = state.products.filter(isLow).length
   nav.innerHTML = home ? Object.entries(labels).map(([key, label]) => `<button type="button" data-action="page" data-id="${key}" ${key === state.page ? 'aria-current="page"' : ''}>${label}${key === 'shopping' && lowCount ? ` (${lowCount})` : ''}</button>`).join('') : ''
   screen.innerHTML = !api ? '<h2>準備中です</h2><p>在庫の保存先を設定すると、家族で使えるようになります。</p>' : !home ? welcome() : ({ stock, shopping, history, family })[state.page]()
@@ -71,9 +77,9 @@ function welcome() {
 }
 
 function stock() {
-  return `<div class="title-row"><div><h2>在庫</h2><p class="muted">買ったとき、予備を出したときに記録します。</p></div>${button('商品を追加', 'add', '', 'primary')}</div>
-    ${state.products.length ? `<ul class="stock-list">${state.products.map(product => `<li class="row"><div class="product-main"><h3>${escape(product.name)}</h3><div class="product-meta"><span>${remaining(product)}</span>${isLow(product) ? '<span class="low">そろそろ買い足し</span>' : ''}</div></div>
-      <div class="actions">${button('買った', 'purchase', product.id, 'primary', `${product.name}を買った`)}${button('使った', 'use', product.id, 'use', `${product.name}を使った`)}${button('まとめて', 'batch', product.id, '', `${product.name}をまとめて記録`)}${button('設定', 'settings', product.id, '', `${product.name}の設定`)}</div></li>`).join('')}</ul>` : '<p class="panel">商品を登録すると、ここにのこりの数が出ます。</p>'}`
+  if (!state.products.length) return '<p class="panel">商品を登録すると、ここにのこりの数が出ます。</p>'
+  return `<ul class="stock-list">${state.products.map(product => `<li class="row"><div class="product-main"><h3>${escape(product.name)}</h3><div class="product-meta"><span>${remaining(product)}</span>${isLow(product) ? '<span class="low">そろそろ買い足し</span>' : ''}</div></div>
+    <div class="actions">${button('買った', 'purchase', product.id, 'primary', `${product.name}を買った`)}${button('使った', 'use', product.id, 'use', `${product.name}を使った`)}${button('まとめて', 'batch', product.id, '', `${product.name}をまとめて記録`)}${button('設定', 'settings', product.id, '', `${product.name}の設定`)}</div></li>`).join('')}</ul>`
 }
 
 function shopping() {
@@ -82,13 +88,18 @@ function shopping() {
 }
 
 function history() {
+  return `<h2>履歴と集計</h2><div class="actions history-views" role="group" aria-label="履歴と集計の表示切り替え">
+    ${[['records', '記録'], ['summary', '集計']].map(([mode, label]) => `<button type="button" data-action="history-mode" data-id="${mode}" aria-pressed="${state.historyMode === mode}">${label}</button>`).join('')}
+    </div>${state.historyMode === 'summary' ? historyStats() : historyRecords()}`
+}
+
+function historyStats() {
   const product = productById(state.statsProduct) || state.products[0]
-  const rows = state.movements.filter(row => !state.filter || row.product_id === state.filter)
+  if (!product) return '<p class="panel">商品を登録すると、集計を見られます。</p>'
   const now = new Date()
   const totals = historySummary(state.movements.filter(row => row.product_id === product?.id), state.months, now)
   const household = historySummary(state.movements, state.months, now)
-  const undone = new Set(state.movements.filter(row => row.kind === 'undo').map(row => row.reverses))
-  return `<h2>履歴と集計</h2>${product ? `<div class="filters"><label>集計する商品<select id="stats-product">${options(state.products.map(item => [item.id, item.name]), product.id)}</select></label><label>集計する期間<select id="stats-months">${options([[1, '過去1か月'], [6, '過去6か月'], [12, '過去1年']], state.months)}</select></label></div>
+  return `<div class="filters"><label>集計する商品<select id="stats-product">${options(state.products.map(item => [item.id, item.name]), product.id)}</select></label><label>集計する期間<select id="stats-months">${options([[1, '過去1か月'], [6, '過去6か月'], [12, '過去1年']], state.months)}</select></label></div>
     <div class="panel"><h3>${escape(product.name)}</h3>
       <dl class="metrics">
         <div><dt>買った数</dt><dd>${amount.format(totals.purchase)}${escape(product.unit)}</dd></div>
@@ -99,12 +110,20 @@ function history() {
       </dl>
       ${totals.unpricedPurchases ? `<p class="muted">金額が空欄の購入${totals.unpricedPurchases}件は、金額の集計から外れています。</p>` : ''}
     </div>
-    <p class="panel">家の購入額 <strong>${household.pricedPurchases ? yen(household.spending) : '記録なし'}</strong>${household.unpricedPurchases ? `<br><small class="muted">金額を入れた分の合計です。金額が空欄の購入は${household.unpricedPurchases}件です。</small>` : ''}</p>
-    <label>履歴を表示<select id="history-product">${options([['', 'すべての商品'], ...state.products.map(item => [item.id, item.name])], state.filter)}</select></label>` : ''}
-    ${rows.length ? `<ul class="activity">${rows.map(row => {
-      const item = productById(row.product_id)
-      const kind = { purchase: '買った', use: '使った', initial: 'はじめの在庫', undo: '取り消し' }[row.kind]
-      return `<li><strong>${escape(item?.name)}　${row.quantity}${escape(item?.unit)}　${kind}${undone.has(row.id) ? '（取り消し済み）' : ''}</strong>${row.kind === 'purchase' && row.purchase_total_yen != null ? `　${yen(row.purchase_total_yen)}` : ''}<br><span class="muted">${date.format(new Date(row.created_at))}　${escape(row.actor_name)}</span></li>`
+    <p class="panel">家の購入額 <strong>${household.pricedPurchases ? yen(household.spending) : '記録なし'}</strong>${household.unpricedPurchases ? `<br><small class="muted">金額を入れた分の合計です。金額が空欄の購入は${household.unpricedPurchases}件です。</small>` : ''}</p>`
+}
+
+function historyRecords() {
+  const rows = state.movements.filter(row => !state.filter || row.product_id === state.filter)
+  const undone = cancelledRecords()
+  return `${state.products.length ? `<label>履歴を表示<select id="history-product">${options([['', 'すべての商品'], ...state.products.map(item => [item.id, item.name])], state.filter)}</select></label>` : ''}
+    ${rows.length ? `<ul class="activity">${rows.map(record => {
+      const item = productById(record.product_id)
+      const at = date.format(new Date(record.created_at))
+      const kind = movementLabel[record.kind]
+      const canOpen = item && undoPreview(record, item.quantity, undone)
+      return `<li class="row" id="record-${escape(record.id)}" tabindex="-1"><div><strong>${escape(item?.name)}　${record.quantity}${escape(item?.unit)}　${kind}${undone.has(record.id) ? '（取り消し済み）' : ''}</strong>${record.kind === 'purchase' && record.purchase_total_yen != null ? `　${yen(record.purchase_total_yen)}` : ''}<br><span class="muted">${at}　${escape(record.actor_name)}</span></div>
+        ${canOpen ? button('記録を取り消す', 'review-undo', record.id, '', `${item.name}の「${kind}」を取り消す。${at}`) : ''}</li>`
     }).join('')}</ul>` : '<p class="panel">まだ記録がありません。</p>'}`
 }
 
@@ -115,8 +134,10 @@ function family() {
     ${api.isDemo ? '' : `<div class="actions">${button('別の世帯に参加', 'join')}${button('別の世帯を作る', 'create-home')}${button('管理者の復旧', 'recover')}</div>`}`
 }
 
-function modal(title, fields, submit = '保存する') {
-  dialog.innerHTML = `<form class="form"><h2 id="dialog-title">${escape(title)}</h2>${fields}<p class="muted" id="dialog-help" role="status"></p><div class="actions"><button class="primary" type="submit">${submit}</button>${button('閉じる', 'close')}</div></form>`
+function modal(title, fields, submit = '保存する', confirmation = false) {
+  const submitButton = submit ? `<button class="${confirmation ? 'danger' : 'primary'}" type="submit">${submit}</button>` : ''
+  const back = button(confirmation ? '戻る' : '閉じる', 'close')
+  dialog.innerHTML = `<form class="form"><h2 id="dialog-title">${escape(title)}</h2>${fields}<p class="muted" id="dialog-help" role="status"></p><div class="actions">${confirmation ? back + submitButton : submitButton + back}</div></form>`
   dialog.showModal()
   return dialog.querySelector('form')
 }
@@ -196,7 +217,10 @@ async function send(action, formatter) {
     if (dialog.open) dialog.close()
     const notice = formatter(value)
     show(notice.text, notice)
-    try { await refresh(true) } catch { show(`${notice.text}　一覧を更新できませんでした。`, notice) }
+    try {
+      await refresh(true)
+      if (notice.focusId) document.getElementById(notice.focusId)?.focus({ preventScroll: true })
+    } catch { show(`${notice.text}　一覧を更新できませんでした。`, notice) }
   } catch (error) {
     if (error instanceof TypeError) {
       state.pending = { action, formatter }
@@ -215,8 +239,25 @@ function record(product, kind, quantity = 1, total = null) {
   const action = kind === 'purchase' ? queue.prepare('record_purchase', { ...fields, p_total_yen: total }) : queue.prepare('adjust_stock', { ...fields, p_kind: kind })
   return send(action, value => ({
     text: `${product.name}を${quantity}${product.unit}${kind === 'use' ? '使いました' : '買ったと記録しました'}。のこり${value.quantity}${product.unit}。${isLow({ ...product, quantity: value.quantity }) ? ' そろそろ買い足し。' : ''}`,
-    undo: value.movement_id,
   }))
+}
+
+function reviewUndo(id) {
+  const record = state.movements.find(item => item.id === id)
+  const product = record && productById(record.product_id)
+  const preview = product && undoPreview(record, product.quantity, cancelledRecords())
+  if (!preview) return
+  const unit = escape(product.unit)
+  const price = record.purchase_total_yen == null ? '' : `　${yen(record.purchase_total_yen)}`
+  const impact = preview.blocked
+    ? `<p class="undo-warning">${preview.after < 0 ? 'この購入を取り消すには、今の在庫が足りません。' : '取り消すと、登録できる在庫の上限を超えます。'}</p><p>今の在庫は${preview.before}${unit}です。</p>`
+    : `<p>のこりが <strong>${preview.before}${unit} から ${preview.after}${unit}</strong> になります。</p>`
+  const form = modal('この記録を取り消しますか？', `<div class="undo-record"><strong>${escape(product.name)}</strong><br>${movementLabel[record.kind]}　${record.quantity}${unit}${price}<br><span class="muted">${date.format(new Date(record.created_at))}　${escape(record.actor_name)}</span></div>${impact}`, preview.blocked ? null : '取り消しを確定', true)
+  form.querySelector('[data-action="close"]').focus()
+  if (!preview.blocked) formAction(form, () => send(queue.prepare('undo_stock', { p_movement_id: id }), value => ({
+    text: `${product.name}の記録を取り消しました。のこり${value.quantity}${product.unit}。`,
+    focusId: `record-${id}`,
+  })))
 }
 
 function addProduct() {
@@ -487,6 +528,7 @@ app.addEventListener('click', async event => {
   const product = productById(id)
   try {
     if (action === 'page') {
+      if (id === 'history' && state.page !== id) state.historyMode = 'records'
       state.page = id
       draw()
       await refresh()
@@ -503,7 +545,8 @@ app.addEventListener('click', async event => {
     }
     if (action === 'batch' || action === 'arrived') batch(product, action === 'arrived' ? 'purchase' : '')
     if (action === 'store' || action === 'settings') purchaseSettings(product, action === 'store')
-    if (action === 'undo') await send(queue.prepare('undo_stock', { p_movement_id: id }), () => ({ text: '記録を取り消しました。' }))
+    if (action === 'history-mode') { state.historyMode = id; draw() }
+    if (action === 'review-undo') reviewUndo(id)
     if (action === 'retry' && state.pending) await send(state.pending.action, state.pending.formatter)
     if (['create-home', 'join', 'recover'].includes(action)) changeHome(action)
     if (action === 'invite') await invite()

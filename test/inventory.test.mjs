@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { groupShopping, historyTotals, mutationQueue } from '../src/inventory.js'
+import { groupShopping, historyTotals, mutationQueue, undoPreview } from '../src/inventory.js'
 
 test('残りが少ない物を今回の購入先で集める', () => {
   const paper = { quantity: 1, threshold: 1, default_store: 'Amazon定期便', trip_store: '楽天' }
@@ -35,4 +35,23 @@ test('再送する操作は最初のIDで実行する', async () => {
   await queue.send(action, send)
   assert.ok(received[0].p_request_id)
   assert.deepEqual(received[0], received[1])
+})
+
+test('購入と使用の取り消しで、残りの数がどう変わるかを示す', () => {
+  const purchase = { id: 'a', kind: 'purchase', quantity: 3 }
+  const use = { id: 'b', kind: 'use', quantity: 2 }
+  assert.deepEqual(undoPreview(purchase, 5, new Set()), { before: 5, after: 2, blocked: false })
+  assert.deepEqual(undoPreview(use, 5, new Set()), { before: 5, after: 7, blocked: false })
+})
+
+test('開始時の在庫と取り消し済みの記録には再取り消しを出さない', () => {
+  const undone = new Set(['a'])
+  assert.equal(undoPreview({ id: 'a', kind: 'purchase', quantity: 1 }, 3, undone), null)
+  assert.equal(undoPreview({ id: 'b', kind: 'initial', quantity: 1 }, 3, undone), null)
+  assert.equal(undoPreview({ id: 'c', kind: 'undo', quantity: 1 }, 3, undone), null)
+})
+
+test('在庫が足りないときは購入の取り消しを止める', () => {
+  const purchase = { id: 'a', kind: 'purchase', quantity: 3 }
+  assert.deepEqual(undoPreview(purchase, 2, new Set()), { before: 2, after: -1, blocked: true })
 })
