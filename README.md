@@ -62,9 +62,30 @@ pnpm preview
 日常の在庫管理や招待はアプリ内で行います。
 機種変更で参加情報が消えた場合は、世帯の管理者から再招待を受けます。
 
+## 写真で商品を登録する
+
+「商品を追加」で商品の表を撮ると、ブラウザー内で写真の文字を読み取ります。
+初回は日本語の読み取りに使うデータの読み込みに時間がかかります。
+読み取った候補を選び、商品名と数え方を確認してから登録します。
+
+「AIで調べる」を押すと、その写真をCloudflareに送ります。
+Cloudflare Workers AIの無料プランで動作します。上限に達したときも、写真から読み取った文字や手入力で続けられます。
+
+別の環境に公開する場合は、Workers Freeで `worker/wrangler.jsonc` を使い、公開元とSupabaseの公開設定を渡します。
+
+- `APP_ORIGIN` は公開ページのオリジン。例は `https://example.github.io` です。
+- `SUPABASE_URL` と `SUPABASE_PUBLISHABLE_KEY` は同じプロジェクトの公開設定です。
+- GitHubのActions変数 `VITE_PHOTO_AI_URL` にWorkerのURLに `/recognize` を足した値を設定します。
+
+## 買った金額と集計
+
+「買った」の画面では、買った数と払った合計額を入力できます。金額は空欄にできます。
+「履歴」の集計で、期間ごとの購入額、1つあたりの平均額、月あたりの使用数を確認できます。
+
 ## 参考資料
 
 - [家庭の在庫管理アプリの要件定義](docs/specs/2026-12-05-home-inventory.md)
+- [写真登録と購入額の追加要件](docs/specs/2026-12-05-photo-and-cost-summary.md)
 - [GitHub Pagesの公開設定](https://docs.github.com/en/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site)
 - [Supabaseの匿名サインイン](https://supabase.com/docs/guides/auth/auth-anonymous)
 - [Supabaseの公開用キー](https://supabase.com/docs/guides/getting-started/api-keys)

@@ -60,7 +60,16 @@ main { padding: 1.8rem 0 4rem; }
 .filters label { font-weight: 700; }
 .store { margin-top: 1.3rem; }
 .store h3 { border-bottom: 2px solid var(--accent); padding: .35rem 0; }
-.stats { display: flex; gap: 1.3rem; flex-wrap: wrap; }
+.metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr)); gap: .9rem; margin: .65rem 0; }
+.metrics dt { color: var(--quiet); }
+.metrics dd { margin: .1rem 0 0; font-size: 1.2rem; font-weight: 700; }
+.photo-tools { min-inline-size: 0; border: 1px solid var(--border); border-radius: 8px; padding: .65rem; }
+.photo-tools legend { font-weight: 700; padding-inline: .35rem; }
+.photo-tools input { min-width: 0; }
+.photo-tools p:not(:empty) { margin-top: .55rem; }
+.photo-options { display: flex; gap: .4rem; flex-wrap: wrap; }
+.photo-options:not(:empty), .photo-ai { margin-top: .55rem; }
+.photo-options button { overflow-wrap: anywhere; max-width: 100%; text-align: left; }
 dialog { width: min(100% - 1rem, 32rem); max-height: 92dvh; padding: 1rem; border: 1px solid var(--border); border-radius: 12px; color: var(--ink); background: var(--paper); }
 dialog::backdrop { background: #20333b9c; }
 dialog h2 { font-size: 1.35rem; margin-bottom: .75rem; }

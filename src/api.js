@@ -78,11 +78,12 @@ function demo() {
         state.products.push(product)
         movement = { kind: 'initial', quantity: product.quantity }
       }
-      if (name === 'adjust_stock') {
-        const delta = p.p_kind === 'use' ? -p.p_quantity : p.p_quantity
+      if (name === 'adjust_stock' || name === 'record_purchase') {
+        const kind = name === 'record_purchase' ? 'purchase' : p.p_kind
+        const delta = kind === 'use' ? -p.p_quantity : p.p_quantity
         if (product.quantity + delta < 0) throw new Error('STOCK_INSUFFICIENT')
         product.quantity += delta
-        movement = { kind: p.p_kind, quantity: p.p_quantity }
+        movement = { kind, quantity: p.p_quantity, purchase_total_yen: p.p_total_yen ?? null }
       }
       if (name === 'undo_stock') {
         const original = state.movements.find(row => row.id === p.p_movement_id)

@@ -1,6 +1,7 @@
 import './style.css'
 import { connect } from './api.js'
-import { groupShopping, historyTotals, isLow, mutationQueue } from './inventory.js'
+import { groupShopping, historySummary, isLow, mutationQueue } from './inventory.js'
+import { packagePhoto, readPackagePhoto, requestPhotoSuggestion } from './photo.js'
 
 const app = document.querySelector('#app')
 const api = connect()
@@ -19,6 +20,9 @@ const reasons = {
   PURCHASE_NOT_NEEDED: 'この商品は買い足し一覧から外れました。',
 }
 const date = new Intl.DateTimeFormat('ja-JP', { timeZone: 'Asia/Tokyo', dateStyle: 'medium', timeStyle: 'short' })
+const amount = new Intl.NumberFormat('ja-JP', { maximumFractionDigits: 1 })
+const yen = number => `${amount.format(number)}円`
+const aiEndpoint = import.meta.env.VITE_PHOTO_AI_URL
 const escape = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char])
 const button = (label, action, id = '', cls = '', aria = '') => `<button type="button" data-action="${action}" data-id="${escape(id)}" class="${cls}"${aria ? ` aria-label="${escape(aria)}"` : ''}>${label}</button>`
 const remaining = product => `のこり <strong class="quantity">${product.quantity}${escape(product.unit)}</strong>`
@@ -80,15 +84,27 @@ function shopping() {
 function history() {
   const product = productById(state.statsProduct) || state.products[0]
   const rows = state.movements.filter(row => !state.filter || row.product_id === state.filter)
-  const totals = historyTotals(state.movements.filter(row => row.product_id === product?.id), state.months)
+  const now = new Date()
+  const totals = historySummary(state.movements.filter(row => row.product_id === product?.id), state.months, now)
+  const household = historySummary(state.movements, state.months, now)
   const undone = new Set(state.movements.filter(row => row.kind === 'undo').map(row => row.reverses))
   return `<h2>履歴と集計</h2>${product ? `<div class="filters"><label>集計する商品<select id="stats-product">${options(state.products.map(item => [item.id, item.name]), product.id)}</select></label><label>集計する期間<select id="stats-months">${options([[1, '過去1か月'], [6, '過去6か月'], [12, '過去1年']], state.months)}</select></label></div>
-    <div class="panel"><h3>${escape(product.name)}</h3><div class="stats"><p>買った数 <strong>${totals.purchase}${escape(product.unit)}</strong></p><p>使った数 <strong>${totals.use}${escape(product.unit)}</strong></p></div></div>
+    <div class="panel"><h3>${escape(product.name)}</h3>
+      <dl class="metrics">
+        <div><dt>買った数</dt><dd>${amount.format(totals.purchase)}${escape(product.unit)}</dd></div>
+        <div><dt>使った数</dt><dd>${amount.format(totals.use)}${escape(product.unit)}</dd></div>
+        <div><dt>月あたりに使った数</dt><dd>${amount.format(totals.monthlyUse)}${escape(product.unit)}</dd></div>
+        <div><dt>買った金額</dt><dd>${totals.pricedPurchases ? yen(totals.spending) : '記録なし'}</dd></div>
+        <div><dt>1${escape(product.unit)}あたりの平均額</dt><dd>${totals.averagePrice == null ? '記録なし' : yen(totals.averagePrice)}</dd></div>
+      </dl>
+      ${totals.unpricedPurchases ? `<p class="muted">金額が空欄の購入${totals.unpricedPurchases}件は、金額の集計から外れています。</p>` : ''}
+    </div>
+    <p class="panel">家の購入額 <strong>${household.pricedPurchases ? yen(household.spending) : '記録なし'}</strong>${household.unpricedPurchases ? `<br><small class="muted">金額を入れた分の合計です。金額が空欄の購入は${household.unpricedPurchases}件です。</small>` : ''}</p>
     <label>履歴を表示<select id="history-product">${options([['', 'すべての商品'], ...state.products.map(item => [item.id, item.name])], state.filter)}</select></label>` : ''}
     ${rows.length ? `<ul class="activity">${rows.map(row => {
       const item = productById(row.product_id)
       const kind = { purchase: '買った', use: '使った', initial: 'はじめの在庫', undo: '取り消し' }[row.kind]
-      return `<li><strong>${escape(item?.name)}　${row.quantity}${escape(item?.unit)}　${kind}${undone.has(row.id) ? '（取り消し済み）' : ''}</strong><br><span class="muted">${date.format(new Date(row.created_at))}　${escape(row.actor_name)}</span></li>`
+      return `<li><strong>${escape(item?.name)}　${row.quantity}${escape(item?.unit)}　${kind}${undone.has(row.id) ? '（取り消し済み）' : ''}</strong>${row.kind === 'purchase' && row.purchase_total_yen != null ? `　${yen(row.purchase_total_yen)}` : ''}<br><span class="muted">${date.format(new Date(row.created_at))}　${escape(row.actor_name)}</span></li>`
     }).join('')}</ul>` : '<p class="panel">まだ記録がありません。</p>'}`
 }
 
@@ -194,19 +210,28 @@ async function send(action, formatter) {
   } finally { setBusy(false) }
 }
 
-function record(product, kind, quantity = 1) {
-  return send(queue.prepare('adjust_stock', { p_product_id: product.id, p_kind: kind, p_quantity: quantity }), value => ({
+function record(product, kind, quantity = 1, total = null) {
+  const fields = { p_product_id: product.id, p_quantity: quantity }
+  const action = kind === 'purchase' ? queue.prepare('record_purchase', { ...fields, p_total_yen: total }) : queue.prepare('adjust_stock', { ...fields, p_kind: kind })
+  return send(action, value => ({
     text: `${product.name}を${quantity}${product.unit}${kind === 'use' ? '使いました' : '買ったと記録しました'}。のこり${value.quantity}${product.unit}。${isLow({ ...product, quantity: value.quantity }) ? ' そろそろ買い足し。' : ''}`,
     undo: value.movement_id,
   }))
 }
 
 function addProduct() {
-  const form = modal('商品を追加', `${textInput('商品名', 'name', 100, '', true)}
+  const form = modal('商品を追加', `<fieldset class="photo-tools"><legend>写真で商品名を入れる</legend>
+      <label>商品の表を撮る<input type="file" name="photo" accept="image/*" capture="environment"></label>
+      <p class="muted photo-status" role="status"></p><div class="photo-options"></div>
+      <p class="muted photo-match" role="status"></p>
+      ${aiEndpoint && !api.isDemo ? '<button type="button" class="photo-ai" hidden>AIで調べる</button><p class="muted photo-note" hidden>このボタンを押すと、商品写真をCloudflareに送ります。</p><p class="muted photo-ai-status" role="status"></p>' : ''}
+    </fieldset>
+    ${textInput('商品名', 'name', 100, '', true)}
     <div class="grid">${textInput('数え方（例　箱、袋、個）', 'unit', 20, '', true)}${numberInput('いま家にある数', 'quantity', 0, 0, true)}</div>
     <div class="grid">${numberInput('買い足しを知らせる残りの数', 'threshold', 0)}${textInput('いつもの購入先', 'store', 80)}</div>
     ${textInput('バーコード番号（空欄でも登録できます）', 'barcode', 80)}
-    <div class="actions">${button('カメラで読み取る', 'scan')}</div><video muted playsinline hidden></video>`, '登録する')
+    <div class="actions">${button('バーコードを読む', 'scan')}</div><video muted playsinline hidden></video>`, '登録する')
+  enablePhoto(form)
   function inspectBarcode() {
     const barcode = form.elements.barcode.value.trim()
     const match = barcode && state.products.find(product => product.barcode === barcode)
@@ -219,6 +244,104 @@ function addProduct() {
     p_barcode: data.get('barcode').trim() || null, p_quantity: Number(data.get('quantity')),
     p_threshold: data.get('threshold') === '' ? null : Number(data.get('threshold')), p_default_store: data.get('store').trim() || null,
   }), () => ({ text: `${data.get('name')}を登録しました。` })))
+}
+
+function enablePhoto(form) {
+  const input = form.elements.photo
+  const status = form.querySelector('.photo-status')
+  const choices = form.querySelector('.photo-options')
+  const ai = form.querySelector('.photo-ai')
+  const note = form.querySelector('.photo-note')
+  const aiStatus = form.querySelector('.photo-ai-status')
+  const matchStatus = form.querySelector('.photo-match')
+  let photo
+  let generation = 0
+  let lastPhotoName
+  let lastPhotoUnit
+
+  function chooseName(name, unit) {
+    form.elements.name.value = name
+    lastPhotoName = name
+    if (unit && (!form.elements.unit.value.trim() || form.elements.unit.value === lastPhotoUnit)) {
+      form.elements.unit.value = unit
+      lastPhotoUnit = unit
+    }
+    checkMatch()
+  }
+
+  function checkMatch() {
+    const normalize = value => value.normalize('NFKC').toLowerCase().replace(/\s+/g, '')
+    const name = normalize(form.elements.name.value)
+    const match = name && state.products.find(product => normalize(product.name) === name)
+    matchStatus.textContent = match ? `「${match.name}」は登録済みです。のこり${match.quantity}${match.unit}。` : ''
+  }
+  form.elements.name.addEventListener('input', checkMatch)
+
+  function addChoice(name, unit, label = name) {
+    const choice = document.createElement('button')
+    choice.type = 'button'
+    choice.textContent = label
+    choice.addEventListener('click', () => chooseName(name, unit))
+    choices.append(choice)
+  }
+
+  input.addEventListener('change', async () => {
+    const file = input.files[0]
+    if (!file) return
+    const task = ++generation
+    const current = () => form.isConnected && dialog.open && generation === task
+    photo = null
+    choices.replaceChildren()
+    if (form.elements.name.value === lastPhotoName) form.elements.name.value = ''
+    if (form.elements.unit.value === lastPhotoUnit) form.elements.unit.value = ''
+    lastPhotoName = lastPhotoUnit = undefined
+    checkMatch()
+    if (ai) { ai.hidden = true; note.hidden = true; aiStatus.textContent = '' }
+    status.textContent = '写真の文字を読んでいます。初回は少し時間がかかります。'
+    try {
+      const jpeg = await packagePhoto(file)
+      if (!current()) return
+      photo = jpeg
+      if (ai) { ai.hidden = false; ai.disabled = false; note.hidden = false }
+      const lines = await readPackagePhoto(jpeg)
+      if (!current()) return
+      if (!lines.length) {
+        status.textContent = '文字がよく読めませんでした。商品名を手で入れることもできます。'
+        return
+      }
+      status.textContent = '写真から読めた文字です。商品名に使う文字を選ぶか、入力欄で直してください。'
+      if (!form.elements.name.value.trim()) {
+        const firstName = lines.find(line => !/^\p{N}+(?:[.,]\p{N}+)?\s*(?:mL|L|g|kg|個|枚|袋|箱|本)$/iu.test(line))
+        if (firstName) chooseName(firstName)
+      }
+      lines.forEach(line => addChoice(line))
+    } catch (error) {
+      if (current()) status.textContent = error.message === 'PHOTO_SIZE'
+        ? '写真が大きすぎます。撮り直すか、商品名を手で入れてください。'
+        : '写真の文字を読めませんでした。撮り直すか、商品名を手で入れてください。'
+    }
+  })
+
+  ai?.addEventListener('click', async () => {
+    if (!photo || state.busy) return
+    const task = generation
+    const current = () => form.isConnected && dialog.open && generation === task
+    ai.disabled = true
+    aiStatus.textContent = 'AIで商品を調べています。'
+    try {
+      const session = await api.session()
+      if (!current()) return
+      if (!session) throw new Error('PHOTO_UNAVAILABLE')
+      const candidate = await requestPhotoSuggestion(aiEndpoint, photo, session.access_token, state.home.id)
+      if (!current()) return
+      aiStatus.textContent = 'AIの候補です。商品と合っていれば選んでください。'
+      addChoice(candidate.name, candidate.unit, `AIの候補　${candidate.name}`)
+    } catch (error) {
+      if (current()) aiStatus.textContent = error.message === 'PHOTO_LIMIT'
+        ? 'AIの利用上限に達しました。写真から読んだ文字や、手入力で登録できます。'
+        : 'AIで商品を確認できませんでした。写真から読んだ文字や、手入力で登録できます。'
+    } finally { if (current()) ai.disabled = false }
+  })
 }
 
 async function scanBarcode() {
@@ -261,8 +384,23 @@ async function scanBarcode() {
 
 function batch(product, kind = '') {
   const type = kind ? '' : `<label>何を記録しますか<select name="kind">${options([['purchase', '買った'], ['use', '使った']], 'purchase')}</select></label>`
-  const form = modal(`${product.name}の記録`, `${type}${numberInput(`数（${escape(product.unit)}）`, 'quantity', 1, 1, true)}`)
-  formAction(form, data => record(product, kind || data.get('kind'), Number(data.get('quantity'))))
+  const price = kind === 'use' ? '' : `<div class="price-fields">${input('払った合計（円・空欄でもOK）', 'total', 'type="number" inputmode="numeric" min="0" max="999999999" step="1"')}<p class="muted price-preview" aria-live="polite"></p></div>`
+  const form = modal(`${product.name}の${kind === 'purchase' ? '購入' : '記録'}`, `${type}${numberInput(`数（${escape(product.unit)}）`, 'quantity', 1, 1, true)}${price}`)
+  function previewPrice() {
+    const fields = form.querySelector('.price-fields')
+    if (!fields) return
+    fields.hidden = form.elements.kind?.value === 'use'
+    form.elements.total.disabled = fields.hidden
+    const total = form.elements.total.value
+    const quantity = Number(form.elements.quantity.value)
+    fields.querySelector('.price-preview').textContent = !fields.hidden && total !== '' && quantity > 0 && form.elements.total.validity.valid
+      ? `1${product.unit}あたり ${yen(Number(total) / quantity)}` : ''
+  }
+  form.addEventListener('input', previewPrice)
+  formAction(form, data => {
+    const total = data.get('total')
+    return record(product, kind || data.get('kind'), Number(data.get('quantity')), total === '' || total == null ? null : Number(total))
+  })
 }
 
 function purchaseSettings(product, thisTrip = false) {
@@ -356,7 +494,8 @@ app.addEventListener('click', async event => {
     if (action === 'add') addProduct()
     if (action === 'scan') await scanBarcode()
     if (action === 'close') dialog.close()
-    if (action === 'purchase' || action === 'use') {
+    if (action === 'purchase') batch(product, 'purchase')
+    if (action === 'use') {
       const at = performance.now()
       if (lastQuickAction?.id === id && lastQuickAction.action === action && at - lastQuickAction.at < 500) return
       lastQuickAction = { at, id, action }

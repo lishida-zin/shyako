@@ -1,0 +1,13 @@
+{
+  "name": "shyako-photo-ai",
+  "main": "photo-ai.js",
+  "compatibility_date": "2026-12-05",
+  "workers_dev": true,
+  "preview_urls": false,
+  "observability": { "enabled": false },
+  "ai": { "binding": "AI" },
+  "ratelimits": [
+    { "name": "PHOTO_LIMIT", "namespace_id": "20261205", "simple": { "limit": 5, "period": 60 } }
+  ]
+  // Deploy on Workers Free. Set APP_ORIGIN, SUPABASE_URL, and SUPABASE_PUBLISHABLE_KEY with --var.
+}
