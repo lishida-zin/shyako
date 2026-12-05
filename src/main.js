@@ -2,13 +2,13 @@ import '@fontsource/biz-udpgothic/400.css'
 import '@fontsource/biz-udpgothic/700.css'
 import './style.css'
 import { connect } from './api.js'
-import { groupShopping, historySummary, isLow, mutationQueue, undoPreview } from './inventory.js'
+import { calendarDate, dateRange, groupShopping, historySummaryForRange, isLow, mutationQueue, undoPreview } from './inventory.js'
 import { packagePhoto, readPackagePhoto, requestPhotoSuggestion } from './photo.js'
 
 const app = document.querySelector('#app')
 const api = connect()
 const queue = mutationQueue()
-const state = { page: 'stock', historyMode: 'records', homes: [], products: [], movements: [], members: [], months: 1, filter: '', busy: false }
+const state = { page: 'stock', historyMode: 'records', homes: [], products: [], movements: [], members: [], statsPeriod: 'past1', filter: '', busy: false }
 const labels = { stock: '在庫', shopping: '買い足し', history: '履歴', family: '家族' }
 const reasons = {
   BAD_INPUT: '入力した名前や数を確認してください。',
@@ -23,6 +23,7 @@ const reasons = {
   PURCHASE_NOT_NEEDED: 'この商品は買い足し一覧から外れました。',
 }
 const date = new Intl.DateTimeFormat('ja-JP', { timeZone: 'Asia/Tokyo', dateStyle: 'medium', timeStyle: 'short' })
+const dayLabel = new Intl.DateTimeFormat('ja-JP', { timeZone: 'UTC', year: 'numeric', month: 'long', day: 'numeric' })
 const amount = new Intl.NumberFormat('ja-JP', { maximumFractionDigits: 1 })
 const yen = number => `${amount.format(number)}円`
 const aiEndpoint = import.meta.env.VITE_PHOTO_AI_URL
@@ -102,24 +103,85 @@ function history() {
 }
 
 function historyStats() {
-  const product = productById(state.statsProduct) || state.products[0]
-  if (!product) return '<p class="panel">商品を登録すると、集計を見られます。</p>'
-  const now = new Date()
-  const totals = historySummary(state.movements.filter(row => row.product_id === product?.id), state.months, now)
-  const household = historySummary(state.movements, state.months, now)
-  return `<div class="filters"><label>集計する商品<select id="stats-product">${options(state.products.map(item => [item.id, item.name]), product.id)}</select></label><label>集計する期間<select id="stats-months">${options([[1, '過去1か月'], [6, '過去6か月'], [12, '過去1年']], state.months)}</select></label></div>
-    <div class="panel"><h3>${escape(product.name)}</h3>
+  if (!state.products.length) return '<p class="panel">商品を登録すると、集計を見られます。</p>'
+  const product = productById(state.statsProduct)
+  const today = calendarDate()
+  const start = state.statsStart ?? today
+  const end = state.statsEnd ?? today
+  const period = state.statsPeriod
+  const range = dateRange({ period, start, end })
+  const filters = `<div class="filters analytics-filters">
+      <label>集計する商品<select id="stats-product">${options([['', '全体'], ...state.products.map(item => [item.id, item.name])], product?.id ?? '')}</select></label>
+      <label>集計する期間<select id="stats-period">
+        <optgroup label="今日まで">${options([['past1', '過去1か月'], ['past6', '過去半年'], ['past12', '過去1年']], period)}</optgroup>
+        <optgroup label="開始日から">${options([['from1', '指定日から1か月'], ['from6', '指定日から半年'], ['from12', '指定日から1年']], period)}</optgroup>
+        ${options([['range', '開始日と終了日を選ぶ']], period)}
+      </select></label>
+    </div>
+    ${period.startsWith('from') || period === 'range' ? `<div class="filters analytics-filters">
+      <label>開始日<input id="stats-start" type="date" value="${escape(start)}"></label>
+      ${period === 'range' ? `<label>終了日<input id="stats-end" type="date" value="${escape(end)}"></label>` : ''}
+    </div>` : ''}`
+  if (!range) return `${filters}<p class="panel" role="status">開始日と終了日を確認してください。開始日から終了日までを集計します。</p>`
+  const formatDay = iso => dayLabel.format(new Date(`${iso}T00:00:00Z`))
+  return `${filters}<p class="summary-period"><time datetime="${range.startDate}">${formatDay(range.startDate)}</time><span>〜</span><time datetime="${range.endDate}">${formatDay(range.endDate)}</time></p>
+    ${product ? oneProductStats(product, range) : allProductStats(range)}`
+}
+
+function oneProductStats(product, range) {
+  const totals = historySummaryForRange(state.movements.filter(row => row.product_id === product.id), range)
+  const unit = escape(product.unit)
+  const max = Math.max(totals.purchase, totals.use, 1)
+  return `<section class="panel" aria-labelledby="product-summary"><h3 id="product-summary">${escape(product.name)}</h3>
+      <div class="counts-chart">
+        ${[[totals.purchase, '買った数', 'bar-paid'], [totals.use, '使った数', 'bar-used']].map(([count, label, cls]) => `<div class="count-row">
+          <div class="row"><span>${label}</span><strong>${amount.format(count)}${unit}</strong></div>
+          <div class="chart-track" aria-hidden="true"><span class="${cls}" style="width:${count / max * 100}%"></span></div>
+        </div>`).join('')}
+      </div>
       <dl class="metrics">
-        <div><dt>買った数</dt><dd>${amount.format(totals.purchase)}${escape(product.unit)}</dd></div>
-        <div><dt>使った数</dt><dd>${amount.format(totals.use)}${escape(product.unit)}</dd></div>
-        <div><dt>月あたりに使った数</dt><dd>${amount.format(totals.monthlyUse)}${escape(product.unit)}</dd></div>
+        ${totals.monthlyUse == null ? '' : `<div><dt>月あたりに使った数</dt><dd>${amount.format(totals.monthlyUse)}${unit}</dd></div>`}
         <div><dt>買った金額</dt><dd>${totals.pricedPurchases ? yen(totals.spending) : '記録なし'}</dd></div>
-        <div><dt>1${escape(product.unit)}あたりの平均額</dt><dd>${totals.averagePrice == null ? '記録なし' : yen(totals.averagePrice)}</dd></div>
+        <div><dt>1${unit}あたりの平均額</dt><dd>${totals.averagePrice == null ? '記録なし' : yen(totals.averagePrice)}</dd></div>
       </dl>
       ${totals.unpricedPurchases ? `<p class="muted">金額が空欄の購入${totals.unpricedPurchases}件は、金額の集計から外れています。</p>` : ''}
       ${totals.registeredPurchases ? `<p class="muted">いつもの値段で記録した購入を${totals.registeredPurchases}件含みます。</p>` : ''}
-    </div>
-    <p class="panel">家の購入額 <strong>${household.pricedPurchases ? yen(household.spending) : '記録なし'}</strong>${household.unpricedPurchases ? `<br><small class="muted">金額が空欄の購入は${household.unpricedPurchases}件です。</small>` : ''}${household.registeredPurchases ? `<br><small class="muted">いつもの値段で記録した購入を${household.registeredPurchases}件含みます。</small>` : ''}</p>`
+    </section>`
+}
+
+function allProductStats(range) {
+  const recordsByProduct = new Map()
+  for (const row of state.movements) {
+    if (!recordsByProduct.has(row.product_id)) recordsByProduct.set(row.product_id, [])
+    recordsByProduct.get(row.product_id).push(row)
+  }
+  const products = state.products.map(product => ({
+    product, totals: historySummaryForRange(recordsByProduct.get(product.id) ?? [], range),
+  })).filter(({ totals }) => totals.purchase || totals.use)
+    .sort((first, second) => second.totals.spending - first.totals.spending)
+  if (!products.length) return '<p class="panel">この期間の購入・使用の記録はありません。</p>'
+  const household = historySummaryForRange(state.movements, range)
+  const max = Math.max(products[0].totals.spending, 1)
+  return `<section class="panel summary-total" aria-labelledby="total-label"><h3 id="total-label">家の購入額</h3>
+    <strong class="total-yen">${household.pricedPurchases ? yen(household.spending) : '記録なし'}</strong>
+    ${household.registeredPurchases ? `<p class="muted">うち、いつもの値段で記録した分は ${yen(household.registeredSpending)}。</p>` : ''}
+    ${household.unpricedPurchases ? `<p class="muted">金額が空欄の購入 ${household.unpricedPurchases}件。</p>` : ''}
+    </section>
+    <h3>商品ごとの記録</h3>
+    ${household.spending ? `<p class="muted chart-note">棒の長さで購入額を比べられます。${household.registeredPurchases ? 'しま模様は、いつもの値段で記録した金額です。' : ''}</p>` : ''}
+    <ul class="inventory-items summary-list">${products.map(({ product, totals }) => {
+      const unit = escape(product.unit)
+      return `<li class="panel summary-item"><h4>${escape(product.name)}</h4>
+        <dl class="metrics summary-metrics">
+          <div><dt>買った数</dt><dd>${amount.format(totals.purchase)}${unit}</dd></div>
+          <div><dt>使った数</dt><dd>${amount.format(totals.use)}${unit}</dd></div>
+          <div><dt>購入額</dt><dd>${totals.pricedPurchases ? yen(totals.spending) : '記録なし'}</dd></div>
+        </dl>
+        ${totals.spending ? `<div class="chart-track" aria-hidden="true"><span class="bar-paid" style="width:${(totals.spending - totals.registeredSpending) / max * 100}%"></span><span class="bar-registered" style="width:${totals.registeredSpending / max * 100}%"></span></div>` : ''}
+        ${totals.registeredPurchases ? `<p class="muted">うち、いつもの値段 ${yen(totals.registeredSpending)}</p>` : ''}
+        ${totals.unpricedPurchases ? `<p class="muted">金額が空欄の購入 ${totals.unpricedPurchases}件</p>` : ''}
+      </li>`
+    }).join('')}</ul>`
 }
 
 function historyRecords() {
@@ -131,8 +193,10 @@ function historyRecords() {
       const at = date.format(new Date(record.created_at))
       const kind = movementLabel[record.kind]
       const canOpen = item && undoPreview(record, item.quantity, undone)
-      const price = record.purchase_total_yen == null ? '' : `　${yen(record.purchase_total_yen)}${record.purchase_price_source === 'registered' ? '（いつもの値段）' : ''}`
-      return `<li class="row" id="record-${escape(record.id)}" tabindex="-1"><div><strong>${escape(item?.name)}　${record.quantity}${escape(item?.unit)}　${kind}${undone.has(record.id) ? '（取り消し済み）' : ''}</strong>${price}<br><span class="muted">${at}　${escape(record.actor_name)}</span></div>
+      const price = record.purchase_total_yen == null ? '' : `<span>${yen(record.purchase_total_yen)}${record.purchase_price_source === 'registered' ? '（いつもの値段）' : ''}</span>`
+      return `<li class="row" id="record-${escape(record.id)}" tabindex="-1"><div class="movement-details"><strong>${escape(item?.name)}</strong>
+        <div class="movement-amount"><span>${record.quantity}${escape(item?.unit)}</span><span>${kind}${undone.has(record.id) ? '（取り消し済み）' : ''}</span>${price}</div>
+        <span class="muted">${at}　${escape(record.actor_name)}</span></div>
         ${canOpen ? button('記録を取り消す', 'review-undo', record.id, 'danger-outline', `${item.name}の「${kind}」を取り消す。${at}`) : ''}</li>`
     }).join('')}</ul>` : '<p class="panel">まだ記録がありません。</p>'}`
 }
@@ -638,7 +702,8 @@ app.addEventListener('change', async event => {
   if (id === 'household') await setHome(value, true).catch(failure)
   if (id === 'stats-product') { state.statsProduct = value; draw(); document.getElementById(id)?.focus() }
   if (id === 'history-product') { state.filter = value; draw(); document.getElementById(id)?.focus() }
-  if (id === 'stats-months') { state.months = Number(value); draw(); document.getElementById(id)?.focus() }
+  const rangeField = { 'stats-period': 'statsPeriod', 'stats-start': 'statsStart', 'stats-end': 'statsEnd' }[id]
+  if (rangeField) { state[rangeField] = value; draw(); document.getElementById(id)?.focus() }
 })
 
 function update() {

@@ -23,36 +23,102 @@ export function historyTotals(records, months, now = new Date()) {
   return { purchase, use }
 }
 
+const dayMilliseconds = 24 * 60 * 60 * 1000
+const japanOffset = 9 * 60 * 60 * 1000
+
+function dateLabel(milliseconds) {
+  const date = new Date(milliseconds)
+  const year = date.getUTCFullYear()
+  return year >= 1 && year <= 9999 ? date.toISOString().slice(0, 10) : null
+}
+
+function midnight(value) {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return NaN
+  const time = Date.parse(`${value}T00:00:00Z`)
+  return dateLabel(time) === value ? time : NaN
+}
+
+function shiftMonth(milliseconds, months) {
+  const shifted = new Date(milliseconds)
+  const originalDay = shifted.getUTCDate()
+  shifted.setUTCDate(1)
+  shifted.setUTCMonth(shifted.getUTCMonth() + months + 1, 0)
+  shifted.setUTCDate(Math.min(originalDay, shifted.getUTCDate()))
+  return shifted.getTime()
+}
+
+export function calendarDate(now = new Date()) {
+  return dateLabel(now.getTime() + japanOffset)
+}
+
+export function dateRange({ period, start, end } = {}, now = new Date()) {
+  let firstDay
+  let lastDay
+  let months = null
+  if (period === 'range') {
+    firstDay = midnight(start)
+    lastDay = midnight(end)
+  } else {
+    const option = /^(past|from)(1|6|12)$/.exec(period)
+    if (!option) return null
+    months = Number(option[2])
+    if (option[1] === 'past') {
+      lastDay = midnight(calendarDate(now))
+      firstDay = shiftMonth(lastDay, -months)
+    } else {
+      firstDay = midnight(start)
+      lastDay = shiftMonth(firstDay, months) - dayMilliseconds
+    }
+  }
+  const startDate = dateLabel(firstDay)
+  const endDate = dateLabel(lastDay)
+  if (!startDate || !endDate || firstDay > lastDay) return null
+  return {
+    startDate, endDate, startMs: firstDay - japanOffset,
+    endMs: lastDay + dayMilliseconds - japanOffset, months,
+  }
+}
+
 export function historySummary(records, months, now = new Date()) {
+  const earliest = shiftMonth(now.getTime() + japanOffset, -months) - japanOffset
+  // Allow a slightly ahead server clock. The final allowed millisecond is inclusive.
+  const latest = now.getTime() + 60_001
+  const { registeredSpending: _, ...summary } = summarize(records, earliest, latest, months)
+  return summary
+}
+
+export function historySummaryForRange(records, range) {
+  return range ? summarize(records, range.startMs, range.endMs, range.months) : null
+}
+
+function summarize(records, startMs, endMs, months) {
   const reversed = new Set(records.filter(record => record.kind === 'undo').map(record => record.reverses))
-  const japanOffset = 9 * 60 * 60 * 1000
-  const start = new Date(now.getTime() + japanOffset)
-  const day = start.getUTCDate()
-  start.setUTCDate(1)
-  start.setUTCMonth(start.getUTCMonth() - months)
-  const lastDay = new Date(Date.UTC(start.getUTCFullYear(), start.getUTCMonth() + 1, 0)).getUTCDate()
-  start.setUTCDate(Math.min(day, lastDay))
-  const earliest = start.getTime() - japanOffset
-  // Supabase records time on the server, which can be slightly ahead of the browser.
-  const latest = now.getTime() + 60_000
   let spending = 0
   let pricedQuantity = 0
   let pricedPurchases = 0
   let registeredPurchases = 0
+  let registeredSpending = 0
   let unpricedPurchases = 0
   const totals = { purchase: 0, use: 0 }
   for (const record of records) {
     const timestamp = Date.parse(record.created_at)
-    if (!(record.kind in totals) || reversed.has(record.id) || !Number.isFinite(timestamp) || timestamp < earliest || timestamp > latest) continue
+    if (!Object.hasOwn(totals, record.kind) || reversed.has(record.id) || !Number.isFinite(timestamp) || timestamp < startMs || timestamp >= endMs) continue
     totals[record.kind] += record.quantity
     if (record.kind !== 'purchase') continue
     if (record.purchase_total_yen == null) { unpricedPurchases++; continue }
     spending += record.purchase_total_yen
     pricedQuantity += record.quantity
     pricedPurchases++
-    if (record.purchase_price_source === 'registered') registeredPurchases++
+    if (record.purchase_price_source === 'registered') {
+      registeredPurchases++
+      registeredSpending += record.purchase_total_yen
+    }
   }
-  return { ...totals, monthlyUse: totals.use / months, spending, averagePrice: pricedQuantity ? spending / pricedQuantity : null, unpricedPurchases, pricedPurchases, registeredPurchases }
+  return {
+    ...totals, monthlyUse: months === null ? null : totals.use / months,
+    spending, averagePrice: pricedQuantity ? spending / pricedQuantity : null,
+    unpricedPurchases, pricedPurchases, registeredPurchases, registeredSpending,
+  }
 }
 
 export function mutationQueue() {
