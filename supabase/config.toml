@@ -2,4 +2,15 @@ project_id = "shyako"
 
 [auth]
 site_url = "https://lishida-zin.github.io/shyako/"
+additional_redirect_urls = []
 enable_anonymous_sign_ins = true
+
+[auth.email]
+enable_signup = false
+enable_confirmations = true
+max_frequency = "1m"
+otp_length = 8
+
+[auth.mfa.totp]
+enroll_enabled = true
+verify_enabled = true
