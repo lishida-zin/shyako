@@ -72,6 +72,7 @@ function demo() {
       let product = state.products.find(row => row.id === p.p_product_id)
       let movement
       let response = {}
+      if (product?.archived_at && ['adjust_stock', 'record_purchase', 'record_quick_purchase'].includes(name)) throw new Error('PRODUCT_ARCHIVED')
       if (name === 'create_product' || name === 'create_product_with_price') {
         if (p.p_barcode && state.products.some(row => row.barcode === p.p_barcode)) throw new Error('BARCODE_EXISTS')
         product = { id: crypto.randomUUID(), name: p.p_name, unit: p.p_unit, barcode: p.p_barcode, quantity: p.p_quantity, threshold: p.p_threshold, default_store: p.p_default_store, default_unit_price_yen: p.p_default_unit_price_yen ?? null, units_per_purchase: p.p_units_per_purchase ?? 1 }
@@ -96,6 +97,7 @@ function demo() {
         const lines = p.p_lines.map(line => {
           const item = state.products.find(row => row.id === line.product_id)
           if (!item) throw new Error('BAD_INPUT')
+          if (item.archived_at) throw new Error('PRODUCT_ARCHIVED')
           const quantity = purchase ? line.quantity * (item.units_per_purchase ?? 1) : line.quantity
           if (!purchase && item.quantity < quantity) {
             throw Object.assign(new Error('STOCK_INSUFFICIENT'), { details: JSON.stringify({ product_id: item.id, quantity: item.quantity }) })
@@ -122,6 +124,7 @@ function demo() {
         movement = { kind: 'undo', quantity: original.quantity, reverses: original.id }
       }
       if (name === 'set_trip_store') product.trip_store = p.p_store
+      if (name === 'set_product_archived') product.archived_at = p.p_archived ? (product.archived_at ?? new Date().toISOString()) : null
       if (name === 'update_product_settings' || name === 'update_product_settings_with_price') {
         product.threshold = p.p_threshold
         product.default_store = p.p_default_store

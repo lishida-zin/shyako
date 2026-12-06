@@ -3,13 +3,14 @@ import '@fontsource/biz-udpgothic/700.css'
 import './style.css'
 import { connect } from './api.js'
 import { calendarDate, dateRange, groupShopping, historySummaryForRange, isLow, mutationQueue, undoPreview } from './inventory.js'
-import { packagePhoto, readPackagePhoto, requestPhotoSuggestion } from './photo.js'
+import { createPhotoCamera, packagePhoto, readPackagePhoto, requestPhotoSuggestion } from './photo.js'
+import { filterRecords, recordPeople } from './record-filters.js'
 
 const app = document.querySelector('#app')
 const api = connect()
 const queue = mutationQueue()
-const state = { page: 'stock', historyMode: 'records', homes: [], products: [], movements: [], members: [], statsPeriod: 'past1', filter: '', busy: false }
-const labels = { stock: '在庫', shopping: '買い足し', history: '履歴', family: '家族' }
+const state = { page: 'stock', stockMode: 'active', historyMode: 'records', homes: [], products: [], movements: [], members: [], statsPeriod: 'past1', recordFilters: {}, busy: false }
+const labels = { stock: '在庫', shopping: '買い足し', history: '記録と集計', family: '家族' }
 const reasons = {
   BAD_INPUT: '入力した名前や数を確認してください。',
   BARCODE_EXISTS: 'このバーコードの商品は登録済みです。',
@@ -21,6 +22,7 @@ const reasons = {
   ALREADY_UNDONE: 'この記録はすでに取り消されています。',
   NOT_ALLOWED: '操作するには、世帯に参加してください。',
   PURCHASE_NOT_NEEDED: 'この商品は買い足し一覧から外れました。',
+  PRODUCT_ARCHIVED: 'この商品はアーカイブにあります。在庫一覧に戻すと記録できます。',
 }
 const date = new Intl.DateTimeFormat('ja-JP', { timeZone: 'Asia/Tokyo', dateStyle: 'medium', timeStyle: 'short' })
 const dayLabel = new Intl.DateTimeFormat('ja-JP', { timeZone: 'UTC', year: 'numeric', month: 'long', day: 'numeric' })
@@ -31,12 +33,17 @@ const escape = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': 
 const button = (label, action, id = '', cls = '', aria = '') => `<button type="button" data-action="${action}" data-id="${escape(id)}" class="${cls}"${aria ? ` aria-label="${escape(aria)}"` : ''}>${label}</button>`
 const remaining = product => `のこり <strong class="quantity">${product.quantity}${escape(product.unit)}</strong>`
 const productById = id => state.products.find(product => product.id === id)
+const activeProducts = () => state.products.filter(product => !product.archived_at)
+const archiveHint = '在庫画面の「アーカイブ」から戻せます。'
 const cancelledRecords = () => new Set(state.movements.filter(row => row.kind === 'undo').map(row => row.reverses))
 const movementLabel = { purchase: '買った', use: '使った', initial: 'はじめの在庫', undo: '取り消し' }
 const options = (values, selected) => values.map(([key, label]) => `<option value="${escape(key)}" ${String(key) === String(selected) ? 'selected' : ''}>${escape(label)}</option>`).join('')
+const productChoices = () => state.products.map(product => [product.id, product.name + (product.archived_at ? '（アーカイブ）' : '')])
+const periodOptions = period => `<optgroup label="今日まで">${options([['past1', '過去1か月'], ['past6', '過去半年'], ['past12', '過去1年']], period)}</optgroup><optgroup label="開始日から">${options([['from1', '指定日から1か月'], ['from6', '指定日から半年'], ['from12', '指定日から1年']], period)}</optgroup>${options([['range', '開始日と終了日を選ぶ']], period)}`
 const storeName = product => (product.trip_store ?? product.default_store) || 'まだ決めていない'
 const unitsPerPurchase = product => product.units_per_purchase ?? 1
 let scanner
+let stopPhotoCamera
 let refreshId = 0
 let lastQuickAction
 
@@ -64,10 +71,8 @@ function draw() {
   const focus = document.activeElement?.dataset
   document.querySelector('#home-name').textContent = api?.isDemo ? 'おためし用' : home?.name || ''
   nav.hidden = !home
-  stockHeading.innerHTML = home && state.page === 'stock'
-    ? `<div class="title-row"><div><h2>在庫</h2><p class="muted">予備を出したら「使った」。</p></div><div class="stock-heading-actions">${state.products.length ? button('まとめて記録', 'batch-all', '', 'batch-button') : ''}${button('商品を追加', 'add', '', 'add-product')}</div></div>`
-    : ''
-  const lowCount = state.products.filter(isLow).length
+  stockHeading.innerHTML = home && state.page === 'stock' ? stockHeader() : ''
+  const lowCount = activeProducts().filter(isLow).length
   nav.innerHTML = home ? Object.entries(labels).map(([key, label]) => `<button type="button" data-action="page" data-id="${key}" ${key === state.page ? 'aria-current="page"' : ''}>${label}${key === 'shopping' && lowCount ? ` (${lowCount})` : ''}</button>`).join('') : ''
   screen.innerHTML = !api ? '<h2>準備中です</h2><p>在庫の保存先を設定すると、家族で使えるようになります。</p>' : !home ? welcome() : ({ stock, shopping, history, family })[state.page]()
   if (focus?.action) {
@@ -81,9 +86,18 @@ function welcome() {
     <div class="panel actions">${state.invite ? button('家族に参加する', 'join', '', 'primary') : button('わが家の在庫を作る', 'create-home', '', 'primary') + button('招待コードで参加', 'join') + button('管理者の復旧', 'recover')}</div>`
 }
 
+function stockHeader() {
+  if (state.stockMode === 'archive') return `<div class="title-row"><div><h2>アーカイブ</h2><p class="muted">また使う商品を在庫一覧に戻せます。</p></div>${button('在庫一覧へ', 'stock-mode', 'active')}</div>`
+  return `<div class="title-row"><div><h2>在庫</h2><p class="muted">予備を出したら「使った」。</p></div><div class="stock-heading-actions">${activeProducts().length ? button('まとめて記録', 'batch-all', '', 'batch-button') : ''}${button('商品を追加', 'add', '', 'add-product')}</div></div>`
+}
+
 function stock() {
-  if (!state.products.length) return '<p class="panel">商品を登録すると、ここにのこりの数が出ます。</p>'
-  return `<ul class="inventory-items">${state.products.map(product => `<li class="stock-item"><div class="product-main"><h3>${escape(product.name)}</h3><div class="product-meta"><span>${remaining(product)}</span>${isLow(product) ? '<strong class="low">そろそろ買い足し</strong>' : ''}</div></div>
+  const archived = state.products.filter(product => product.archived_at)
+  if (state.stockMode === 'archive') return archiveList(archived)
+  const products = activeProducts()
+  const archiveButton = archived.length ? `<div class="archive-tools">${button(`アーカイブ (${archived.length})`, 'stock-mode', 'archive', 'secondary')}</div>` : ''
+  if (!products.length) return `${archiveButton}<p class="panel">在庫一覧に商品がありません。</p>`
+  return `${archiveButton}<ul class="inventory-items">${products.map(product => `<li class="stock-item"><div class="product-main"><h3>${escape(product.name)}</h3><div class="product-meta"><span>${remaining(product)}</span>${isLow(product) ? '<strong class="low">そろそろ買い足し</strong>' : ''}</div></div>
     <div class="stock-actions">
       ${button(`買った${unitsPerPurchase(product) > 1 ? `<small>${unitsPerPurchase(product)}${escape(product.unit)}増える</small>` : ''}`, 'purchase', product.id, 'primary daily-action', unitsPerPurchase(product) > 1 ? `${product.name}を買った。${unitsPerPurchase(product)}${product.unit}増える` : `${product.name}を買った`)}
       ${button('使った', 'use', product.id, 'use daily-action', `${product.name}を使った`)}
@@ -91,13 +105,18 @@ function stock() {
     </div></li>`).join('')}</ul>`
 }
 
+function archiveList(products) {
+  if (!products.length) return '<p class="panel">アーカイブに商品はありません。</p>'
+  return `<ul class="stock-list">${products.map(product => `<li class="row"><div><h3>${escape(product.name)}</h3><span>${remaining(product)}</span></div>${button('在庫一覧に戻す', 'restore-product', product.id, '', `${product.name}を在庫一覧に戻す`)}</li>`).join('')}</ul>`
+}
+
 function shopping() {
-  const groups = groupShopping(state.products)
+  const groups = groupShopping(activeProducts())
   return `<h2>買い足し</h2><p class="muted">買う場所が決まったら、今回の購入先を選べます。</p>${!groups.size ? '<p class="panel">今は買い足す物がありません。</p>' : [...groups].map(([store, products]) => `<section class="store"><h3>${escape(store)}</h3><ul class="stock-list">${products.map(product => `<li class="row"><div><strong>${escape(product.name)}</strong><br>${remaining(product)}</div><div class="actions">${button('購入先を選ぶ', 'store', product.id, '', `${product.name}の購入先を選ぶ`)}${button('届いた数を記録', 'arrived', product.id, 'primary', `${product.name}の届いた数を記録`)}</div></li>`).join('')}</ul></section>`).join('')}`
 }
 
 function history() {
-  return `<h2>履歴と集計</h2><div class="actions history-views" role="group" aria-label="履歴と集計の表示切り替え">
+  return `<h2>記録と集計</h2><div class="actions history-views" role="group" aria-label="記録と集計の表示切り替え">
     ${[['records', '記録'], ['summary', '集計']].map(([mode, label]) => `<button type="button" data-action="history-mode" data-id="${mode}" aria-pressed="${state.historyMode === mode}">${label}</button>`).join('')}
     </div>${state.historyMode === 'summary' ? historyStats() : historyRecords()}`
 }
@@ -111,12 +130,8 @@ function historyStats() {
   const period = state.statsPeriod
   const range = dateRange({ period, start, end })
   const filters = `<div class="filters analytics-filters">
-      <label>集計する商品<select id="stats-product">${options([['', '全体'], ...state.products.map(item => [item.id, item.name])], product?.id ?? '')}</select></label>
-      <label>集計する期間<select id="stats-period">
-        <optgroup label="今日まで">${options([['past1', '過去1か月'], ['past6', '過去半年'], ['past12', '過去1年']], period)}</optgroup>
-        <optgroup label="開始日から">${options([['from1', '指定日から1か月'], ['from6', '指定日から半年'], ['from12', '指定日から1年']], period)}</optgroup>
-        ${options([['range', '開始日と終了日を選ぶ']], period)}
-      </select></label>
+      <label>集計する商品<select id="stats-product">${options([['', '全体'], ...productChoices()], product?.id ?? '')}</select></label>
+      <label>集計する期間<select id="stats-period">${periodOptions(period)}</select></label>
     </div>
     ${period.startsWith('from') || period === 'range' ? `<div class="filters analytics-filters">
       <label>開始日<input id="stats-start" type="date" value="${escape(start)}"></label>
@@ -185,9 +200,21 @@ function allProductStats(range) {
 }
 
 function historyRecords() {
-  const rows = state.movements.filter(row => !state.filter || row.product_id === state.filter)
+  const { period = 'all', start = calendarDate(), end = calendarDate(), productId = '', person = '', kind = '' } = state.recordFilters
+  const { rows, invalidRange } = filterRecords(state.movements, { productId, person, kind, period, start, end })
   const undone = cancelledRecords()
-  return `${state.products.length ? `<label>履歴を表示<select id="history-product">${options([['', 'すべての商品'], ...state.products.map(item => [item.id, item.name])], state.filter)}</select></label>` : ''}
+  const filterCount = [period !== 'all', productId, person, kind].filter(Boolean).length
+  const filters = `<details class="record-filters" id="record-filters" ${filterCount ? 'open' : ''}><summary>記録を絞る${filterCount ? ` (${filterCount})` : ''}</summary>
+    <div class="filters">
+      <label>期間<select id="record-period">${options([['all', 'すべての期間']], period)}${periodOptions(period)}</select></label>
+      <label>商品<select id="record-product">${options([['', 'すべての商品'], ...productChoices()], productId)}</select></label>
+      <label>記録した人<select id="record-person">${options([['', 'すべての人'], ...recordPeople(state.movements).map(name => [name, name])], person)}</select></label>
+      <label>記録の種類<select id="record-kind">${options([['', 'すべての種類'], ...Object.entries(movementLabel)], kind)}</select></label>
+      ${period.startsWith('from') || period === 'range' ? `<label>開始日<input id="record-start" type="date" value="${escape(start)}"></label>` : ''}
+      ${period === 'range' ? `<label>終了日<input id="record-end" type="date" value="${escape(end)}"></label>` : ''}
+    </div>${filterCount ? button('絞り込みを解除', 'clear-record-filters') : ''}</details>`
+  if (invalidRange) return `${filters}<p class="panel" role="status">開始日と終了日を確認してください。</p>`
+  return `${filters}
     ${rows.length ? `<ul class="activity">${rows.map(record => {
       const item = productById(record.product_id)
       const at = date.format(new Date(record.created_at))
@@ -198,7 +225,7 @@ function historyRecords() {
         <div class="movement-amount"><span>${record.quantity}${escape(item?.unit)}</span><span>${kind}${undone.has(record.id) ? '（取り消し済み）' : ''}</span>${price}</div>
         <span class="muted">${at}　${escape(record.actor_name)}</span></div>
         ${canOpen ? button('記録を取り消す', 'review-undo', record.id, 'danger-outline', `${item.name}の「${kind}」を取り消す。${at}`) : ''}</li>`
-    }).join('')}</ul>` : '<p class="panel">まだ記録がありません。</p>'}`
+    }).join('')}</ul>` : `<p class="panel">${filterCount ? 'この条件に合う記録はありません。' : 'まだ記録がありません。'}</p>`}`
 }
 
 function family() {
@@ -212,7 +239,7 @@ function modal(title, fields, submit = '保存する', confirmation = false) {
   const submitButton = submit ? `<button class="${confirmation ? 'danger' : 'primary'}" type="submit">${submit}</button>` : ''
   const back = button(confirmation ? '戻る' : '閉じる', 'close')
   dialog.innerHTML = `<form class="form"><h2 id="dialog-title">${escape(title)}</h2>${fields}<p class="muted" id="dialog-help" role="status"></p><div class="actions">${confirmation ? back + submitButton : submitButton + back}</div></form>`
-  dialog.showModal()
+  if (!dialog.open) dialog.showModal()
   return dialog.querySelector('form')
 }
 
@@ -275,7 +302,7 @@ async function setHome(id, explicit = false) {
   const home = state.homes.find(item => item.id === selected) || state.homes[0]
   if (home) localStorage.setItem('shyako-active-home', home.id)
   if (explicit || home?.id !== state.home?.id) {
-    Object.assign(state, { page: 'stock', filter: '', statsProduct: '', products: [], movements: [], members: [], pending: null })
+    Object.assign(state, { page: 'stock', stockMode: 'active', recordFilters: {}, statsProduct: '', products: [], movements: [], members: [], pending: null })
     show('')
   }
   state.home = home
@@ -349,7 +376,11 @@ function reviewUndo(id) {
 
 function addProduct() {
   const form = modal('商品を追加', `<fieldset class="photo-tools"><legend>写真で商品名を入れる</legend>
-      <label>商品の表を撮る<input type="file" name="photo" accept="image/*" capture="environment"></label>
+      <div class="actions photo-actions"><button type="button" class="primary photo-open">カメラを開く</button><button type="button" class="photo-file">写真ファイルを選ぶ</button></div>
+      <input type="file" name="photo" accept="image/*" hidden>
+      <div class="photo-preview" hidden><video class="package-video" muted playsinline aria-label="商品写真のプレビュー"></video>
+      <div class="actions"><button type="button" class="primary photo-capture" disabled>写真を撮る</button><button type="button" class="photo-close">カメラを閉じる</button></div></div>
+      <p class="muted photo-camera-status" role="status"></p>
       <p class="muted photo-status" role="status"></p><div class="photo-options"></div>
       <p class="muted photo-match" role="status"></p>
       ${aiEndpoint && !api.isDemo ? '<button type="button" class="photo-ai" hidden>AIで調べる</button><p class="muted photo-note" hidden>このボタンを押すと、商品写真をCloudflareに送ります。</p><p class="muted photo-ai-status" role="status"></p>' : ''}
@@ -359,13 +390,15 @@ function addProduct() {
     ${registeredPrice()}${purchaseSize()}
     <div class="grid">${numberInput('買い足しを知らせる残りの数', 'threshold', 0)}${textInput('いつもの購入先', 'store', 80)}</div>
     ${textInput('バーコード番号（空欄でも登録できます）', 'barcode', 80)}
-    <div class="actions">${button('バーコードを読む', 'scan')}</div><video muted playsinline hidden></video>`, '登録する')
+    <div class="actions">${button('バーコードを読む', 'scan')}</div><video class="barcode-video" muted playsinline hidden></video>`, '登録する')
   enablePhoto(form)
   function inspectBarcode() {
     const barcode = form.elements.barcode.value.trim()
     const match = barcode && state.products.find(product => product.barcode === barcode)
     form.elements.barcode.setCustomValidity(match ? 'この商品はすでに登録されています。' : '')
-    form.querySelector('#dialog-help').textContent = match ? `登録済みの商品です。${match.name}（のこり${match.quantity}${match.unit}）` : ''
+    form.querySelector('#dialog-help').textContent = match ? match.archived_at
+      ? `「${match.name}」はアーカイブにあります。${archiveHint}`
+      : `登録済みの商品です。${match.name}（のこり${match.quantity}${match.unit}）` : ''
   }
   form.elements.barcode.addEventListener('input', inspectBarcode)
   formAction(form, data => send(queue.prepare('create_product_with_price', {
@@ -385,6 +418,12 @@ function enablePhoto(form) {
   const note = form.querySelector('.photo-note')
   const aiStatus = form.querySelector('.photo-ai-status')
   const matchStatus = form.querySelector('.photo-match')
+  const preview = form.querySelector('.photo-preview')
+  const open = form.querySelector('.photo-open')
+  const capture = form.querySelector('.photo-capture')
+  const cameraStatus = form.querySelector('.photo-camera-status')
+  const camera = createPhotoCamera(form.querySelector('.package-video'))
+  let cameraGeneration = 0
   let photo
   let generation = 0
   let lastPhotoName
@@ -404,7 +443,9 @@ function enablePhoto(form) {
     const normalize = value => value.normalize('NFKC').toLowerCase().replace(/\s+/g, '')
     const name = normalize(form.elements.name.value)
     const match = name && state.products.find(product => normalize(product.name) === name)
-    matchStatus.textContent = match ? `「${match.name}」は登録済みです。のこり${match.quantity}${match.unit}。` : ''
+    matchStatus.textContent = match ? match.archived_at
+      ? `「${match.name}」はアーカイブにあります。${archiveHint}`
+      : `「${match.name}」は登録済みです。のこり${match.quantity}${match.unit}。` : ''
   }
   form.elements.name.addEventListener('input', checkMatch)
 
@@ -416,9 +457,65 @@ function enablePhoto(form) {
     choices.append(choice)
   }
 
-  input.addEventListener('change', async () => {
-    const file = input.files[0]
-    if (!file) return
+  function closeCamera() {
+    cameraGeneration++
+    camera.stop()
+    preview.hidden = true
+    open.hidden = false
+    capture.disabled = true
+    cameraStatus.textContent = ''
+  }
+  stopPhotoCamera = closeCamera
+  open.addEventListener('click', async () => {
+    if (state.busy || !preview.hidden) return
+    stopBarcode()
+    const attempt = ++cameraGeneration
+    preview.hidden = false
+    open.hidden = true
+    const close = form.querySelector('.photo-close')
+    close.focus()
+    cameraStatus.textContent = 'カメラを開いています。'
+    try {
+      if (await camera.start() && attempt === cameraGeneration) {
+        capture.disabled = false
+        cameraStatus.textContent = '商品の表が映ったら「写真を撮る」を押してください。'
+      }
+    } catch {
+      if (attempt !== cameraGeneration) return
+      closeCamera()
+      open.focus()
+      cameraStatus.textContent = 'カメラを開けませんでした。カメラの許可を確認するか、写真ファイルを選んでください。'
+    }
+  })
+  form.querySelector('.photo-close').addEventListener('click', () => { closeCamera(); open.focus() })
+  form.querySelector('.photo-file').addEventListener('click', () => {
+    if (state.busy) return
+    closeCamera()
+    stopBarcode()
+    input.click()
+  })
+  capture.addEventListener('click', async () => {
+    if (state.busy || preview.hidden) return
+    const attempt = cameraGeneration
+    capture.disabled = true
+    try {
+      const jpeg = await camera.capture()
+      if (attempt !== cameraGeneration || !dialog.open) return
+      closeCamera()
+      open.focus()
+      input.value = ''
+      await readPhoto(jpeg, true)
+    } catch (error) {
+      if (attempt !== cameraGeneration) return
+      capture.disabled = false
+      cameraStatus.textContent = error.message === 'PHOTO_NOT_READY'
+        ? 'まだ映像の準備中です。少し待って、もう一度撮ってください。'
+        : '写真を撮れませんでした。もう一度お試しください。'
+    }
+  })
+  input.addEventListener('change', () => { if (input.files[0]) readPhoto(input.files[0]) })
+
+  async function readPhoto(file, encoded = false) {
     const task = ++generation
     const current = () => form.isConnected && dialog.open && generation === task
     photo = null
@@ -430,7 +527,7 @@ function enablePhoto(form) {
     if (ai) { ai.hidden = true; note.hidden = true; aiStatus.textContent = '' }
     status.textContent = '写真の文字を読んでいます。初回は少し時間がかかります。'
     try {
-      const jpeg = await packagePhoto(file)
+      const jpeg = encoded ? file : await packagePhoto(file)
       if (!current()) return
       photo = jpeg
       if (ai) { ai.hidden = false; ai.disabled = false; note.hidden = false }
@@ -451,7 +548,7 @@ function enablePhoto(form) {
         ? '写真が大きすぎます。撮り直すか、商品名を手で入れてください。'
         : '写真の文字を読めませんでした。撮り直すか、商品名を手で入れてください。'
     }
-  })
+  }
 
   ai?.addEventListener('click', async () => {
     if (!photo || state.busy) return
@@ -475,16 +572,28 @@ function enablePhoto(form) {
   })
 }
 
+function stopBarcode() {
+  const scan = scanner
+  if (!scan) return
+  scanner = null
+  scan.controls?.stop()
+  scan.video.srcObject?.getTracks().forEach(track => track.stop())
+  scan.video.srcObject = null
+  scan.video.hidden = true
+  scan.control.disabled = false
+}
+
 async function scanBarcode() {
   const form = dialog.querySelector('form')
-  const video = form.querySelector('video')
+  const video = form.querySelector('.barcode-video')
   const control = form.querySelector('[data-action="scan"]')
   if (scanner) return
   if (!navigator.mediaDevices?.getUserMedia) {
     form.querySelector('#dialog-help').textContent = 'カメラを使えません。バーコード番号を手入力できます。'
     return
   }
-  const scan = { controls: null }
+  stopPhotoCamera?.()
+  const scan = { controls: null, video, control }
   scanner = scan
   control.disabled = true
   video.hidden = false
@@ -528,7 +637,7 @@ function recordDelivery(product) {
 function recordTogether() {
   const form = modal('まとめて記録', `<label>何を記録しますか<select name="kind">${options([['purchase', '買った'], ['use', '使った']], 'purchase')}</select></label>
     <p class="muted">記録する商品を選んで、数を入れます。</p>
-    <ul class="batch-list">${state.products.map(product => `<li data-batch-product="${escape(product.id)}">
+    <ul class="batch-list">${activeProducts().map(product => `<li data-batch-product="${escape(product.id)}">
       <label class="batch-select"><input type="checkbox" name="selected" value="${escape(product.id)}"><span><strong>${escape(product.name)}</strong><span class="muted batch-remaining">のこり ${product.quantity}${escape(product.unit)}</span></span></label>
       <label class="batch-quantity" hidden><span class="batch-quantity-label"></span><input type="number" name="count-${escape(product.id)}" min="1" max="999999" step="1" inputmode="numeric" value="1" disabled required></label>
       <p class="muted batch-effect" hidden></p>
@@ -573,6 +682,7 @@ function recordTogether() {
 function purchaseSettings(product, thisTrip = false) {
   const fields = thisTrip ? `<p>今の購入先は「${escape(storeName(product))}」です。</p><label>今回の購入先<select name="mode">${options([['default', 'いつもの購入先'], ['custom', '今回だけ別の店'], ['undecided', 'まだ決めていない']], product.trip_store === '' ? 'undecided' : product.trip_store ? 'custom' : 'default')}</select></label>${textInput('今回だけの店の名前', 'store', 80, product.trip_store || '')}` : `${registeredPrice(product.default_unit_price_yen)}${purchaseSize(unitsPerPurchase(product), product.unit)}${numberInput('買い足しを知らせる残りの数', 'threshold', 0, product.threshold ?? '')}${textInput('いつもの購入先', 'store', 80, product.default_store || '')}`
   const form = modal(thisTrip ? '購入先を選ぶ' : `${product.name}の設定`, fields)
+  if (!thisTrip) form.insertAdjacentHTML('beforeend', `<div>${button('アーカイブする', 'archive-product', product.id, 'danger-outline')}</div>`)
   formAction(form, async data => {
     const store = data.get('store').trim()
     const mode = data.get('mode')
@@ -592,6 +702,17 @@ function purchaseSettings(product, thisTrip = false) {
       await refresh(true)
     })
   })
+}
+
+function archiveProduct(product, archive) {
+  const text = archive ? '在庫一覧と買い足し一覧から外します。在庫の数とこれまでの記録は残ります。' : 'この商品を在庫一覧に戻します。'
+  const form = modal(archive ? 'この商品をアーカイブしますか？' : '在庫一覧に戻しますか？', `<p><strong>${escape(product.name)}</strong></p><p>${text}</p>`, archive ? 'アーカイブを確定' : '在庫一覧に戻す', archive)
+  form.querySelector('[data-action="close"]').focus()
+  formAction(form, () => simple('set_product_archived', { p_product_id: product.id, p_archived: archive }, async () => {
+    dialog.close()
+    show(`${product.name}を${archive ? 'アーカイブしました。' : '在庫一覧に戻しました。'}`)
+    await refresh(true)
+  }))
 }
 
 async function simple(name, params, after, createSession = false) {
@@ -648,7 +769,8 @@ function revoke(id) {
 }
 
 dialog.addEventListener('cancel', event => { if (state.busy) event.preventDefault() })
-dialog.addEventListener('close', () => { scanner?.controls?.stop(); scanner = null })
+dialog.addEventListener('close', () => { stopPhotoCamera?.(); stopPhotoCamera = null; stopBarcode() })
+window.addEventListener('pagehide', () => { stopPhotoCamera?.(); stopBarcode() })
 
 app.addEventListener('click', async event => {
   const target = event.target.closest('[data-action]')
@@ -658,6 +780,7 @@ app.addEventListener('click', async event => {
   try {
     if (action === 'page') {
       if (id === 'history' && state.page !== id) state.historyMode = 'records'
+      if (id === 'stock') state.stockMode = 'active'
       state.page = id
       draw()
       await refresh()
@@ -674,7 +797,20 @@ app.addEventListener('click', async event => {
     if (action === 'batch-all') recordTogether()
     if (action === 'arrived') recordDelivery(product)
     if (action === 'store' || action === 'settings') purchaseSettings(product, action === 'store')
+    if (action === 'archive-product' || action === 'restore-product') archiveProduct(product, action === 'archive-product')
+    if (action === 'stock-mode') {
+      state.stockMode = id
+      draw()
+      const heading = stockHeading.querySelector('h2')
+      heading.tabIndex = -1
+      heading.focus()
+    }
     if (action === 'history-mode') { state.historyMode = id; draw() }
+    if (action === 'clear-record-filters') {
+      state.recordFilters = {}
+      draw()
+      screen.querySelector('#record-filters summary').focus()
+    }
     if (action === 'review-undo') reviewUndo(id)
     if (action === 'retry' && state.pending) await send(state.pending.action, state.pending.formatter)
     if (['create-home', 'join', 'recover'].includes(action)) changeHome(action)
@@ -701,7 +837,8 @@ app.addEventListener('change', async event => {
   const { id, value } = event.target
   if (id === 'household') await setHome(value, true).catch(failure)
   if (id === 'stats-product') { state.statsProduct = value; draw(); document.getElementById(id)?.focus() }
-  if (id === 'history-product') { state.filter = value; draw(); document.getElementById(id)?.focus() }
+  const recordField = { 'record-period': 'period', 'record-product': 'productId', 'record-person': 'person', 'record-kind': 'kind', 'record-start': 'start', 'record-end': 'end' }[id]
+  if (recordField) { state.recordFilters[recordField] = value; draw(); document.getElementById(id)?.focus() }
   const rangeField = { 'stats-period': 'statsPeriod', 'stats-start': 'statsStart', 'stats-end': 'statsEnd' }[id]
   if (rangeField) { state[rangeField] = value; draw(); document.getElementById(id)?.focus() }
 })

@@ -11,17 +11,59 @@ export async function packagePhoto(file) {
     const image = new Image()
     image.src = url
     await image.decode()
-    const canvas = document.createElement('canvas')
-    const scale = Math.min(1, 1600 / Math.max(image.naturalWidth, image.naturalHeight))
-    canvas.width = Math.max(1, Math.round(image.naturalWidth * scale))
-    canvas.height = Math.max(1, Math.round(image.naturalHeight * scale))
-    canvas.getContext('2d', { alpha: false }).drawImage(image, 0, 0, canvas.width, canvas.height)
-    for (const quality of [0.87, 0.65]) {
-      const jpeg = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', quality))
-      if (jpeg?.size <= 1_000_000) return jpeg
-    }
-    throw new Error('PHOTO_SIZE')
+    return await jpegFrom(image, image.naturalWidth, image.naturalHeight, document.createElement('canvas'))
   } finally { URL.revokeObjectURL(url) }
+}
+
+async function jpegFrom(source, width, height, canvas) {
+  const scale = Math.min(1, 1600 / Math.max(width, height))
+  canvas.width = Math.max(1, Math.round(width * scale))
+  canvas.height = Math.max(1, Math.round(height * scale))
+  canvas.getContext('2d', { alpha: false }).drawImage(source, 0, 0, canvas.width, canvas.height)
+  for (const quality of [0.87, 0.65]) {
+    const jpeg = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', quality))
+    if (jpeg?.size <= 1_000_000) return jpeg
+  }
+  throw new Error('PHOTO_SIZE')
+}
+
+export function createPhotoCamera(video, media = navigator.mediaDevices, makeCanvas = () => document.createElement('canvas')) {
+  let stream
+  let generation = 0
+  const stopTracks = value => value?.getTracks().forEach(track => track.stop())
+  function stop() {
+    generation++
+    stopTracks(stream)
+    stream = null
+    video.srcObject = null
+  }
+  return {
+    async start() {
+      stop()
+      if (!media?.getUserMedia) throw new Error('PHOTO_CAMERA_UNAVAILABLE')
+      const attempt = generation
+      const opened = await media.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' } } })
+      if (generation !== attempt) {
+        stopTracks(opened)
+        return false
+      }
+      stream = opened
+      try {
+        video.srcObject = stream
+        await video.play()
+        return generation === attempt
+      } catch (error) {
+        if (generation !== attempt) return false
+        stop()
+        throw error
+      }
+    },
+    async capture() {
+      if (!stream || !video.videoWidth || !video.videoHeight) throw new Error('PHOTO_NOT_READY')
+      return jpegFrom(video, video.videoWidth, video.videoHeight, makeCanvas())
+    },
+    stop,
+  }
 }
 
 export async function readPackagePhoto(blob) {
