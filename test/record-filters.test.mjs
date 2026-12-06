@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { filterRecords, recordPeople } from '../src/record-filters.js'
+import { filterRecords, recordPeople, recordsWithNameChanges } from '../src/record-filters.js'
 
 const rows = [
   { id: '1', product_id: 'tissue', actor_name: 'ゆうすけ', kind: 'purchase', created_at: '2026-12-05T15:00:00.000Z' },
@@ -13,6 +13,14 @@ const rows = [
   { id: '8', product_id: 'tissue', actor_name: 'ゆうすけ', kind: 'undo', reverses: '1', created_at: '2026-12-07T10:00:00.000Z' },
   { id: '9', product_id: 'archived', actor_name: 'あき', kind: 'initial', created_at: '2025-12-07T10:00:00.000Z' },
 ]
+
+test('名前の変更が日時順で並び、名前の変更だけを絞り込める', () => {
+  const change = { id: 'rename', actor_name: 'あき', kind: 'display_name', created_at: '2026-12-06T15:00:00.001Z' }
+  const records = recordsWithNameChanges([rows[7], rows[5]], [change])
+  assert.deepEqual(records.map(record => record.id), ['8', 'rename', '6'])
+  assert.deepEqual(filterRecords(records, { kind: 'display_name', person: 'あき' }).rows, [change])
+  assert.deepEqual(filterRecords(records, { productId: 'tissue' }).rows, [rows[7], rows[5]])
+})
 
 test('初期表示では取り消し前の記録、取り消し、開始時の在庫も元の順に表示する', () => {
   assert.deepEqual(filterRecords(rows), { rows, invalidRange: false })

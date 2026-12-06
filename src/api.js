@@ -33,17 +33,18 @@ export function connect() {
     session,
     async homes(current) {
       if (!current) return []
-      const rows = await result(client.from('members').select('id,is_admin,display_name,households(id,name)').eq('user_id', current.user.id).eq('active', true))
-      return rows.map(row => ({ ...row.households, member_id: row.id, is_admin: row.is_admin, display_name: row.display_name }))
+      return result(client.rpc('my_households'))
     },
     async load(id) {
       const within = table => client.from(table).select('*').eq('household_id', id)
-      const [products, movements, members] = await Promise.all([
+      const [products, movements, members, nameChanges, household] = await Promise.all([
         pages(() => within('products').order('name').order('id')),
         pages(() => within('movements').order('created_at', { ascending: false }).order('id', { ascending: false })),
         result(within('members').eq('active', true).order('display_name')),
+        pages(() => within('name_changes').order('created_at', { ascending: false }).order('id', { ascending: false })),
+        result(client.from('households').select('name').eq('id', id).maybeSingle()),
       ])
-      return { products, movements, members }
+      return { householdName: household?.name, products, movements, members, nameChanges }
     },
     rpc(name, params) { return result(client.rpc(name, params)) },
   }

@@ -1,5 +1,10 @@
 import { dateRange } from './inventory.js'
 
+export function recordsWithNameChanges(movements, nameChanges) {
+  if (!nameChanges.length) return movements
+  return [...movements, ...nameChanges].sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))
+}
+
 export function filterRecords(records, {
   productId = '', person = '', kind = '', period = 'all', start = '', end = '',
 } = {}, now = new Date()) {

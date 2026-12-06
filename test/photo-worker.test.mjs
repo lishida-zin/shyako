@@ -25,28 +25,31 @@ function request(body = sampleJpeg, overrides = {}) {
   })
 }
 
-function setup({ authorized = true, allowed = true, limit = true, aiRun } = {}) {
+function setup({ authorized = true, allowed = true, membershipStatus = 200, userId = member, limit = true, aiRun } = {}) {
   const authCalls = []
   const modelCalls = []
   const worker = createPhotoWorker(async (url, options) => {
     const requestUrl = new URL(url)
     authCalls.push(requestUrl)
     assert.equal(options.headers.authorization, 'Bearer user-jwt')
+    assert.equal(options.headers.apikey, 'sb_publishable_example')
     if (requestUrl.pathname === '/auth/v1/user') {
-      return authorized ? Response.json({ id: member }) : new Response(null, { status: 401 })
+      assert.equal(options.method ?? 'GET', 'GET')
+      return authorized ? Response.json({ id: userId }) : new Response(null, { status: 401 })
     }
-    assert.equal(requestUrl.pathname, '/rest/v1/members')
-    assert.equal(requestUrl.searchParams.get('user_id'), `eq.${member}`)
-    assert.equal(requestUrl.searchParams.get('household_id'), `eq.${household}`)
-    assert.equal(requestUrl.searchParams.get('active'), 'eq.true')
-    return Response.json(allowed ? [{ id: member }] : [])
+    assert.equal(requestUrl.pathname, '/rest/v1/rpc/is_inventory_member')
+    assert.equal(requestUrl.search, '')
+    assert.equal(options.method, 'POST')
+    assert.equal(options.headers['content-type'], 'application/json')
+    assert.deepEqual(JSON.parse(options.body), { p_household_id: household })
+    return Response.json(allowed, { status: membershipStatus })
   })
   const env = {
     APP_ORIGIN: appOrigin,
     SUPABASE_URL: 'https://example.supabase.co',
     SUPABASE_PUBLISHABLE_KEY: 'sb_publishable_example',
     PHOTO_LIMIT: { async limit({ key }) {
-      assert.equal(key, member)
+      assert.equal(key, userId)
       return { success: limit }
     } },
     AI: { async run(...args) {
@@ -86,6 +89,14 @@ test('許可した公開元とアクティブな世帯メンバーの写真だ�
   assert.doesNotMatch(JSON.stringify(input), /user-jwt|dc59eddf/)
 })
 
+test('連携端末の本人確認には端末固有のユーザーIDを使い、世帯の確認はRPCに任せる', async () => {
+  const linkedDeviceUserId = 'ac33ce4b-470c-43ee-a229-4f47758c89d9'
+  const { worker, env, modelCalls } = setup({ userId: linkedDeviceUserId })
+  assert.equal((await worker.fetch(request(), env)).status, 200)
+  assert.equal(modelCalls.length, 1)
+  assert.doesNotMatch(JSON.stringify(modelCalls[0]), new RegExp(linkedDeviceUserId))
+})
+
 test('無効なセッション、別世帯、別の公開元ではAIを呼ばない', async () => {
   for (const [settings, headers, status] of [
     [{ authorized: false }, {}, 401],
@@ -95,6 +106,21 @@ test('無効なセッション、別世帯、別の公開元ではAIを呼ばな
     const { worker, env, modelCalls } = setup(settings)
     const response = await worker.fetch(request(sampleJpeg, headers), env)
     assert.equal(response.status, status)
+    assert.equal(modelCalls.length, 0)
+  }
+})
+
+test('世帯の確認が真偽値のtrue以外、またはエラーなら写真を送らない', async () => {
+  for (const [settings, status] of [
+    [{ allowed: 'true' }, 403],
+    [{ allowed: { is_inventory_member: true } }, 403],
+    [{ allowed: null }, 403],
+    [{ membershipStatus: 401 }, 401],
+    [{ membershipStatus: 403 }, 403],
+    [{ membershipStatus: 500 }, 503],
+  ]) {
+    const { worker, env, modelCalls } = setup(settings)
+    assert.equal((await worker.fetch(request(), env)).status, status)
     assert.equal(modelCalls.length, 0)
   }
 })

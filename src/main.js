@@ -2,14 +2,15 @@ import '@fontsource/biz-udpgothic/400.css'
 import '@fontsource/biz-udpgothic/700.css'
 import './style.css'
 import { connect } from './api.js'
+import { makeAccessLink, readAccessLink } from './device-links.js'
 import { calendarDate, dateRange, groupShopping, historySummaryForRange, isLow, mutationQueue, undoPreview } from './inventory.js'
 import { createPhotoCamera, packagePhoto, readPackagePhoto, requestPhotoSuggestion } from './photo.js'
-import { filterRecords, recordPeople } from './record-filters.js'
+import { filterRecords, recordPeople, recordsWithNameChanges } from './record-filters.js'
 
 const app = document.querySelector('#app')
 const api = connect()
 const queue = mutationQueue()
-const state = { page: 'stock', stockMode: 'active', historyMode: 'records', homes: [], products: [], movements: [], members: [], statsPeriod: 'past1', recordFilters: {}, busy: false }
+const state = { page: 'stock', stockMode: 'active', historyMode: 'records', homes: [], products: [], movements: [], members: [], nameChanges: [], statsPeriod: 'past1', recordFilters: {}, busy: false }
 const labels = { stock: '在庫', shopping: '買い足し', history: '記録と集計', family: '家族' }
 const reasons = {
   BAD_INPUT: '入力した名前や数を確認してください。',
@@ -18,6 +19,11 @@ const reasons = {
   STOCK_LIMIT: '登録できる数の上限をこえています。',
   PRICE_LIMIT: '購入額が上限をこえています。数や、いつもの値段を確認してください。',
   INVITE_INVALID: '招待リンクが使えません。新しいリンクをもらってください。',
+  INVITE_ALREADY_MEMBER: 'この端末はすでに参加しています。招待する家族の端末で開いてください。',
+  DEVICE_LINK_INVALID: 'このリンクは使えません。今使っている端末で新しく作ってください。',
+  DEVICE_ALREADY_LINKED: 'この端末はすでに追加されています。',
+  DEVICE_MEMBERSHIP_CONFLICT: 'この端末は、同じ家の在庫を別の名前で使っています。',
+  DEVICE_CURRENT: '今使っている端末は、ここから外せません。',
   RECOVERY_INVALID: '復旧コードを確認してください。',
   ALREADY_UNDONE: 'この記録はすでに取り消されています。',
   NOT_ALLOWED: '操作するには、世帯に参加してください。',
@@ -37,6 +43,8 @@ const activeProducts = () => state.products.filter(product => !product.archived_
 const archiveHint = '在庫画面の「アーカイブ」から戻せます。'
 const cancelledRecords = () => new Set(state.movements.filter(row => row.kind === 'undo').map(row => row.reverses))
 const movementLabel = { purchase: '買った', use: '使った', initial: 'はじめの在庫', undo: '取り消し' }
+const nameChangeLabel = { household_name: '世帯の名前を変更', display_name: '表示名を変更' }
+const recordKinds = { ...movementLabel, ...nameChangeLabel }
 const options = (values, selected) => values.map(([key, label]) => `<option value="${escape(key)}" ${String(key) === String(selected) ? 'selected' : ''}>${escape(label)}</option>`).join('')
 const productChoices = () => state.products.map(product => [product.id, product.name + (product.archived_at ? '（アーカイブ）' : '')])
 const periodOptions = period => `<optgroup label="今日まで">${options([['past1', '過去1か月'], ['past6', '過去半年'], ['past12', '過去1年']], period)}</optgroup><optgroup label="開始日から">${options([['from1', '指定日から1か月'], ['from6', '指定日から半年'], ['from12', '指定日から1年']], period)}</optgroup>${options([['range', '開始日と終了日を選ぶ']], period)}`
@@ -79,9 +87,11 @@ function draw() {
     const next = [...app.querySelectorAll('[data-action]')].find(elem => elem.dataset.action === focus.action && elem.dataset.id === focus.id)
     next?.focus({ preventScroll: true })
   }
+  if (state.busy) setBusy(true)
 }
 
 function welcome() {
+  if (state.deviceCode) return `<h2>自分の端末を追加</h2><p>今までと同じ名前で、家の在庫を使えます。</p><div class="panel actions">${button('この端末を追加する', 'join-device', '', 'primary')}</div>`
   return `<h2>家族で在庫を使う</h2>${state.invite ? '<p>招待リンクを受け取りました。表示名を入れると参加できます。</p>' : '<p>わが家の在庫を作るか、招待リンクで参加します。</p>'}
     <div class="panel actions">${state.invite ? button('家族に参加する', 'join', '', 'primary') : button('わが家の在庫を作る', 'create-home', '', 'primary') + button('招待コードで参加', 'join') + button('管理者の復旧', 'recover')}</div>`
 }
@@ -201,23 +211,29 @@ function allProductStats(range) {
 
 function historyRecords() {
   const { period = 'all', start = calendarDate(), end = calendarDate(), productId = '', person = '', kind = '' } = state.recordFilters
-  const { rows, invalidRange } = filterRecords(state.movements, { productId, person, kind, period, start, end })
+  const records = recordsWithNameChanges(state.movements, state.nameChanges)
+  const { rows, invalidRange } = filterRecords(records, { productId, person, kind, period, start, end })
   const undone = cancelledRecords()
   const filterCount = [period !== 'all', productId, person, kind].filter(Boolean).length
   const filters = `<details class="record-filters" id="record-filters" ${filterCount ? 'open' : ''}><summary>記録を絞る${filterCount ? ` (${filterCount})` : ''}</summary>
     <div class="filters">
       <label>期間<select id="record-period">${options([['all', 'すべての期間']], period)}${periodOptions(period)}</select></label>
       <label>商品<select id="record-product">${options([['', 'すべての商品'], ...productChoices()], productId)}</select></label>
-      <label>記録した人<select id="record-person">${options([['', 'すべての人'], ...recordPeople(state.movements).map(name => [name, name])], person)}</select></label>
-      <label>記録の種類<select id="record-kind">${options([['', 'すべての種類'], ...Object.entries(movementLabel)], kind)}</select></label>
+      <label>記録した人<select id="record-person">${options([['', 'すべての人'], ...recordPeople(records).map(name => [name, name])], person)}</select></label>
+      <label>記録の種類<select id="record-kind">${options([['', 'すべての種類'], ...Object.entries(recordKinds)], kind)}</select></label>
       ${period.startsWith('from') || period === 'range' ? `<label>開始日<input id="record-start" type="date" value="${escape(start)}"></label>` : ''}
       ${period === 'range' ? `<label>終了日<input id="record-end" type="date" value="${escape(end)}"></label>` : ''}
     </div>${filterCount ? button('絞り込みを解除', 'clear-record-filters') : ''}</details>`
   if (invalidRange) return `${filters}<p class="panel" role="status">開始日と終了日を確認してください。</p>`
   return `${filters}
     ${rows.length ? `<ul class="activity">${rows.map(record => {
-      const item = productById(record.product_id)
       const at = date.format(new Date(record.created_at))
+      if (nameChangeLabel[record.kind]) return `<li class="row"><div class="movement-details">
+        <strong>${nameChangeLabel[record.kind]}</strong><dl class="name-change">
+        <div><dt>前の名前</dt><dd>${escape(record.old_name)}</dd></div>
+        <div><dt>新しい名前</dt><dd>${escape(record.new_name)}</dd></div></dl>
+        <span class="muted">${at}　${escape(record.actor_name)}</span></div></li>`
+      const item = productById(record.product_id)
       const kind = movementLabel[record.kind]
       const canOpen = item && undoPreview(record, item.quantity, undone)
       const price = record.purchase_total_yen == null ? '' : `<span>${yen(record.purchase_total_yen)}${record.purchase_price_source === 'registered' ? '（いつもの値段）' : ''}</span>`
@@ -230,7 +246,16 @@ function historyRecords() {
 
 function family() {
   return `<h2>家族</h2>${state.homes.length > 1 ? `<label>使う世帯<select id="household">${options(state.homes.map(home => [home.id, home.name]), state.home.id)}</select></label>` : ''}
-    ${api.isDemo ? '<p class="panel">このおためし画面の記録は、このブラウザーに保存されます。</p>' : state.home.is_admin ? `<div class="panel">${button('招待リンクを作る', 'invite', '', 'primary')}<p class="help">1人ずつ招待します。リンクは1回使えます。</p></div>` : ''}
+    ${api.isDemo ? '<p class="panel">このおためし画面の記録は、このブラウザーに保存されます。</p>' : `<div class="family-access">
+      <section class="panel"><h3>自分の端末</h3><p>別のスマホやパソコンでも、同じ名前で使えます。</p>
+        <div class="actions">${button('自分の端末を追加', 'device-link', '', 'primary')}${button('使っている端末', 'devices')}</div></section>
+      ${state.home.is_admin ? `<section class="panel"><h3>家族の参加</h3><p>招待された人は、自分の名前で在庫を使えます。</p>
+        ${button('家族を招待する', 'invite', '', 'primary')}</section>` : ''}
+      <section class="panel"><h3>名前の設定</h3>
+        <p>世帯の名前　<strong>${escape(state.home.name)}</strong><br>自分の表示名　<strong>${escape(state.home.display_name)}</strong></p>
+        <div class="actions">${state.home.is_admin ? button('世帯の名前を変更', 'rename-household') : ''}
+          ${button('自分の表示名を変更', 'rename-display')}</div></section>
+    </div>`}
     <ul class="activity">${state.members.map(member => `<li class="row"><span><strong>${escape(member.display_name)}</strong>${member.is_admin ? '（管理者）' : ''}${member.id === state.home.member_id ? '　自分' : ''}</span>${state.home.is_admin && !member.is_admin ? button('参加を解除', 'revoke', member.id) : ''}</li>`).join('')}</ul>
     ${api.isDemo ? '' : `<div class="actions">${button('別の世帯に参加', 'join')}${button('別の世帯を作る', 'create-home')}${button('管理者の復旧', 'recover')}</div>`}`
 }
@@ -243,9 +268,10 @@ function modal(title, fields, submit = '保存する', confirmation = false) {
   return dialog.querySelector('form')
 }
 
-function info(title, detail) {
-  dialog.innerHTML = `<h2 id="dialog-title">${escape(title)}</h2>${detail}<div class="actions help">${button('コピーする', 'copy', '', 'primary')}${button('閉じる', 'close')}</div><p id="dialog-help" role="status"></p>`
+function info(title, detail, copyLabel = 'コピーする') {
+  dialog.innerHTML = `<h2 id="dialog-title">${escape(title)}</h2>${detail}<div class="actions help">${button(copyLabel, 'copy', '', 'primary')}${button('閉じる', 'close')}</div><p id="dialog-help" role="status"></p>`
   if (!dialog.open) dialog.showModal()
+  if (state.busy) setBusy(true)
 }
 
 const input = (label, name, attrs = '') => `<label>${label}<input name="${name}" ${attrs}></label>`
@@ -282,15 +308,20 @@ async function refresh(force = false) {
   if (!state.home) return
   const version = ++refreshId
   const id = state.home.id
-  const data = await api.load(id)
+  const { householdName = state.home.name, ...data } = await api.load(id)
   if (version !== refreshId || id !== state.home?.id || (!force && (state.busy || dialog.open))) return
-  const stillMember = data.members.some(member => member.id === state.home.member_id)
-  if (!stillMember) {
+  const member = data.members.find(item => item.id === state.home.member_id)
+  if (!member) {
     await setHome()
     show('この世帯への参加が終了しました。', { error: true })
     return
   }
-  if (Object.entries(data).some(([key, value]) => JSON.stringify(state[key]) !== JSON.stringify(value))) {
+  const homeChanged = householdName !== state.home.name || member.display_name !== state.home.display_name
+  if (homeChanged) {
+    state.home = { ...state.home, name: householdName, display_name: member.display_name }
+    state.homes = state.homes.map(home => home.id === id ? state.home : home)
+  }
+  if (homeChanged || Object.entries(data).some(([key, value]) => JSON.stringify(state[key]) !== JSON.stringify(value))) {
     Object.assign(state, data)
     draw()
   }
@@ -302,7 +333,7 @@ async function setHome(id, explicit = false) {
   const home = state.homes.find(item => item.id === selected) || state.homes[0]
   if (home) localStorage.setItem('shyako-active-home', home.id)
   if (explicit || home?.id !== state.home?.id) {
-    Object.assign(state, { page: 'stock', stockMode: 'active', recordFilters: {}, statsProduct: '', products: [], movements: [], members: [], pending: null })
+    Object.assign(state, { page: 'stock', stockMode: 'active', recordFilters: {}, statsProduct: '', products: [], movements: [], members: [], nameChanges: [], pending: null })
     show('')
   }
   state.home = home
@@ -738,7 +769,7 @@ function changeHome(action) {
       : action === 'join' ? { p_invite_code: state.invite || data.get('invite').trim(), ...display }
         : { p_recovery_code: data.get('recovery').trim() }
     return simple(rpc, params, async result => {
-      if (state.invite) {
+      if (action === 'join' && state.invite) {
         state.invite = ''
         window.history.replaceState(null, '', location.pathname + location.search)
       }
@@ -750,12 +781,75 @@ function changeHome(action) {
   })
 }
 
-async function invite() {
-  return simple('create_invite', { p_household_id: state.home.id }, async result => {
-    const url = new URL(location.href)
-    url.hash = new URLSearchParams({ invite: result.invite_code }).toString()
-    info('家族を招待する', `<p>このリンクを家族に送ってください。7日以内に1回使えます。</p><p><code>${escape(url.href)}</code></p><p class="muted">招待コード</p><p><code>${escape(result.invite_code)}</code></p>`)
-  })
+async function showAccessLink(type, code) {
+  const own = type === 'device'
+  const url = makeAccessLink(location.href, type, code)
+  let qr = ''
+  try {
+    const { default: QRCode } = await import('qrcode')
+    const image = await QRCode.toDataURL(url, { width: 224, margin: 4, color: { light: '#fdfbf6', dark: '#20333b' } })
+    qr = `<img class="access-qr" width="224" height="224" src="${escape(image)}" alt="${own ? '追加する端末で読むQRコード' : '家族が読むQRコード'}">`
+  } catch {
+    // The link can still be copied if the QR code cannot be generated.
+  }
+  const target = own ? '追加する端末' : '招待する家族'
+  const how = qr ? `${target}のカメラでQRコードを読むか、リンクを開いてください。` : `${target}でリンクを開いてください。`
+  info(own ? '自分の端末を追加' : '家族を招待する', `<p>${how}</p><p><strong>${own ? '10分以内' : '7日以内'}に1回使えます。</strong></p>${qr}
+    <details><summary>リンクを表示</summary><p><code>${escape(url)}</code></p></details>
+    ${own ? '' : `<details><summary>招待コードを表示</summary><p><code>${escape(code)}</code></p></details>`}`, 'リンクをコピー')
+}
+
+function invite() {
+  return simple('create_invite', { p_household_id: state.home.id }, result => showAccessLink('invite', result.invite_code))
+}
+
+function deviceLink() {
+  return simple('create_device_link', { p_household_id: state.home.id }, result => showAccessLink('device', result.device_code))
+}
+
+function joinDevice() {
+  const form = modal('この端末を追加しますか？', '<p>今までと同じ名前で、家の在庫や記録を使えます。</p><p>自分の端末で開いていることを確認してください。</p>', 'この端末を追加する')
+  form.querySelector('[data-action="close"]').focus()
+  formAction(form, () => simple('join_device', { p_device_code: state.deviceCode }, async result => {
+    state.deviceCode = ''
+    window.history.replaceState(null, '', location.pathname + location.search)
+    dialog.close()
+    await setHome(result.household_id, true)
+    show('この端末を追加しました。')
+  }, true))
+}
+
+function showDevices(devices) {
+  const list = devices.map(device => `<li class="row"><div><strong>${device.is_current ? '今使っている端末' : '別の端末'}</strong>
+    <div class="muted">追加　${date.format(new Date(device.created_at))}</div></div>
+    ${device.is_current ? '' : button('この端末を外す', 'revoke-device', device.id, 'danger-outline', `${date.format(new Date(device.created_at))}に追加した端末を外す`)}</li>`).join('')
+  modal('使っている端末', `<ul class="activity">${list}</ul>`, '')
+}
+
+function devices() {
+  return simple('list_my_devices', { p_household_id: state.home.id }, showDevices)
+}
+
+function rename(household) {
+  const label = household ? '世帯の名前' : '自分の表示名'
+  const current = household ? state.home.name : state.home.display_name
+  const param = household ? 'p_name' : 'p_display_name'
+  const rpc = household ? 'rename_household' : 'rename_my_display_name'
+  const form = modal(`${label}を変更`, textInput(label, 'name', household ? 80 : 60, current, true))
+  formAction(form, data => simple(rpc, { p_household_id: state.home.id, [param]: data.get('name').trim() }, async () => {
+    dialog.close()
+    await setHome()
+    show(`${label}を保存しました。`)
+  }))
+}
+
+function revokeDevice(id) {
+  const form = modal('別の端末を外しますか？', '<p>外した端末では、この家の在庫が開けなくなります。</p>', '端末を外す', true)
+  form.querySelector('[data-action="close"]').focus()
+  formAction(form, () => simple('revoke_my_device', { p_household_id: state.home.id, p_device_id: id }, async () => {
+    dialog.close()
+    show('端末を外しました。')
+  }))
 }
 
 function revoke(id) {
@@ -815,6 +909,11 @@ app.addEventListener('click', async event => {
     if (action === 'retry' && state.pending) await send(state.pending.action, state.pending.formatter)
     if (['create-home', 'join', 'recover'].includes(action)) changeHome(action)
     if (action === 'invite') await invite()
+    if (action === 'device-link') await deviceLink()
+    if (action === 'join-device') joinDevice()
+    if (action === 'devices') await devices()
+    if (action === 'revoke-device') revokeDevice(id)
+    if (action === 'rename-household' || action === 'rename-display') rename(action === 'rename-household')
     if (action === 'revoke') revoke(id)
     if (action === 'copy') {
       const code = dialog.querySelector('code')
@@ -822,6 +921,8 @@ app.addEventListener('click', async event => {
         await navigator.clipboard.writeText(code.textContent)
         dialog.querySelector('#dialog-help').textContent = 'コピーしました。'
       } catch {
+        const details = code.closest('details')
+        if (details) details.open = true
         const range = document.createRange()
         range.selectNodeContents(code)
         const selection = window.getSelection()
@@ -847,10 +948,22 @@ function update() {
   if (!document.hidden && !state.busy && !dialog.open) refresh().catch(() => {})
 }
 
+function openAccessLink() {
+  const link = !api.isDemo && readAccessLink(location.href)
+  if (!link) return
+  state.invite = link.type === 'invite' ? link.code : ''
+  state.deviceCode = link.type === 'device' ? link.code : ''
+  draw()
+  if (state.deviceCode) joinDevice()
+  else changeHome('join')
+}
+
 draw()
 if (api) {
-  state.invite = new URLSearchParams(location.hash.slice(1)).get('invite') || ''
-  setHome().then(() => { if (state.invite) changeHome('join') }).catch(failure)
+  setHome().then(() => {
+    openAccessLink()
+    window.addEventListener('hashchange', openAccessLink)
+  }).catch(failure)
   document.addEventListener('visibilitychange', update)
   window.addEventListener('online', update)
   setInterval(update, 12000)

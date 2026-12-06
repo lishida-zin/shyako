@@ -34,14 +34,16 @@ async function verifyMember(fetcher, env, authorization, household) {
   const { id } = await memberJson(user, 'auth')
   if (!uuid.test(id)) throw Object.assign(new Error('Invalid auth response'), { memberStep: 'auth-format' })
 
-  const url = new URL('/rest/v1/members', env.SUPABASE_URL)
-  url.search = new URLSearchParams({ select: 'id', user_id: `eq.${id}`, household_id: `eq.${household}`, active: 'eq.true', limit: '1' })
-  const membership = await memberRequest(fetcher, url, env.SUPABASE_URL, options, 'lookup')
+  const membership = await memberRequest(fetcher, '/rest/v1/rpc/is_inventory_member', env.SUPABASE_URL, {
+    ...options,
+    method: 'POST',
+    headers: { ...headers, 'content-type': 'application/json' },
+    body: JSON.stringify({ p_household_id: household }),
+  }, 'lookup')
   if (membership.status === 401) return { status: 401, code: 'UNAUTHORIZED' }
   if (membership.status === 403) return { status: 403, code: 'FORBIDDEN' }
   if (!membership.ok) throw Object.assign(new Error('Membership unavailable'), { status: membership.status })
-  const records = await memberJson(membership, 'lookup')
-  if (!Array.isArray(records) || !records.some(record => uuid.test(record?.id))) return { status: 403, code: 'FORBIDDEN' }
+  if (await memberJson(membership, 'lookup') !== true) return { status: 403, code: 'FORBIDDEN' }
   return { id }
 }
 
