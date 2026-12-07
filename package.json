@@ -11,7 +11,14 @@
     "test": "node --test"
   },
   "dependencies": {
+    "@fontsource/biz-udgothic": "^5.3.1",
     "@fontsource/biz-udpgothic": "5.3.0",
+    "@fontsource/klee-one": "^5.3.2",
+    "@fontsource/kosugi-maru": "^5.3.1",
+    "@fontsource/m-plus-1p": "^5.3.1",
+    "@fontsource/noto-sans-jp": "^5.3.2",
+    "@fontsource/noto-serif-jp": "^5.3.2",
+    "@fontsource/yomogi": "^5.3.2",
     "@supabase/supabase-js": "^2.99.0",
     "@zxing/browser": "^0.1.5",
     "qrcode": "^1.5.4",

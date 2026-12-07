@@ -2,10 +2,11 @@ export function isLow(product) {
   return product.threshold != null && product.quantity <= product.threshold
 }
 
-export function groupShopping(products) {
+export function groupShopping(products, ordered = false) {
   const groups = new Map()
-  for (const product of products.filter(isLow)) {
-    const store = (product.trip_store ?? product.default_store) || 'まだ決めていない'
+  for (const product of products) {
+    if (ordered ? !product.order_id : (!isLow(product) || product.order_id)) continue
+    const store = (ordered ? product.ordered_store : (product.trip_store ?? product.default_store)) || 'まだ決めていない'
     if (!groups.has(store)) groups.set(store, [])
     groups.get(store).push(product)
   }
@@ -89,6 +90,26 @@ export function historySummary(records, months, now = new Date()) {
 
 export function historySummaryForRange(records, range) {
   return range ? summarize(records, range.startMs, range.endMs, range.months) : null
+}
+
+export function purchaseSpendingByPeriod(records, range) {
+  const reversed = new Set(records.filter(record => record.kind === 'undo').map(record => record.reverses))
+  const days = (range.endMs - range.startMs) / dayMilliseconds
+  const granularity = days <= 35 ? 'week' : days <= 400 ? 'month' : 'year'
+  const buckets = new Map()
+  for (const record of records) {
+    const timestamp = Date.parse(record.created_at)
+    if (record.kind !== 'purchase' || record.purchase_total_yen == null || reversed.has(record.id)) continue
+    if (!Number.isFinite(timestamp) || timestamp < range.startMs || timestamp >= range.endMs) continue
+
+    const day = new Date(timestamp + japanOffset)
+    const weekday = (day.getUTCDay() + 6) % 7
+    const monday = dateLabel(day.getTime() - weekday * dayMilliseconds)
+    const key = granularity === 'week' ? (monday ?? range.startDate)
+      : dateLabel(day.getTime()).slice(0, granularity === 'month' ? 7 : 4)
+    buckets.set(key, (buckets.get(key) ?? 0) + record.purchase_total_yen)
+  }
+  return { granularity, rows: [...buckets].sort(([a], [b]) => a.localeCompare(b)) }
 }
 
 function summarize(records, startMs, endMs, months) {

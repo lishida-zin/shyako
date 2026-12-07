@@ -152,3 +152,29 @@ test('参加していない人と認証前の人は商品をしまえない', as
   }), /permission denied/);
   assert.equal((await readProduct(item)).archived, false);
 });
+
+test('注文済みは在庫を増やさず、受け取り時に一度だけ在庫を増やす', async () => {
+  const id = await product()
+  await assert.rejects(rpc(outsider, 'set_product_order', id, true, null), /NOT_ALLOWED/)
+  await rpc(owner, 'set_trip_store', id, 'Amazon')
+  const { order_id: first } = await rpc(owner, 'set_product_order', id, true, null)
+  assert.equal((await readProduct(id)).quantity, 0)
+  assert.deepEqual(await rpc(member, 'set_product_order', id, true, null), { order_id: first })
+  const { rows } = await asUser(member, tx => tx.query('select ordered_store from public.products where id=$1', [id]))
+  assert.equal(rows[0].ordered_store, 'Amazon')
+
+  const request = randomUUID()
+  const received = await rpc(member, 'record_order_delivery', request, id, first)
+  assert.equal(received.quantity_added, 1)
+  assert.equal((await readProduct(id)).quantity, 1)
+  assert.deepEqual(await rpc(member, 'record_order_delivery', request, id, first), received)
+  await assert.rejects(rpc(owner, 'record_order_delivery', randomUUID(), id, first), /ORDER_CHANGED/)
+  await rpc(owner, 'adjust_stock', randomUUID(), id, 'use', 1)
+
+  const { order_id: next } = await rpc(owner, 'set_product_order', id, true, null)
+  assert.notEqual(next, first)
+  assert.deepEqual(await rpc(member, 'record_order_delivery', request, id, first), received)
+  await assert.rejects(rpc(owner, 'set_product_order', id, false, first), /ORDER_CHANGED/)
+  assert.deepEqual(await rpc(owner, 'set_product_order', id, false, next), { order_id: null })
+  assert.equal((await readProduct(id)).quantity, 0)
+})

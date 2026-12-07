@@ -2,7 +2,7 @@ import { createClient } from '@supabase/supabase-js'
 import { isLow } from './inventory.js'
 
 export function connect() {
-  if (['localhost', '127.0.0.1'].includes(location.hostname) && new URLSearchParams(location.search).get('demo') === '1') return demo()
+  if (new URLSearchParams(location.search).get('demo') === '1') return demo()
   const url = import.meta.env.VITE_SUPABASE_URL
   const key = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY
   if (!url || !key) return null
@@ -54,26 +54,79 @@ function demo() {
   const storageKey = 'shyako-demo-v1'
   const defaultHome = { id: 'demo', name: 'サンプルの家', member_id: 'me', is_admin: true, display_name: 'ゆうすけ' }
   const sample = [
-    ['paper', 'トイレットペーパー', 'パック', 1, 1, 'Amazon定期便'],
-    ['tissue', 'ティッシュ', '箱', 2, 1, null],
-    ['cleaner', 'お風呂の洗剤', '袋', 2, 1, '楽天'],
-    ['rice', 'お米', '袋', 1, 0, null],
-  ].map(([id, name, unit, quantity, threshold, default_store]) => ({ id, name, unit, quantity, threshold, default_store }))
-  const read = () => JSON.parse(localStorage.getItem(storageKey) || 'null') ?? {
-    products: sample.map(product => ({ ...product })), movements: [], members: [{ id: 'me', display_name: 'ゆうすけ', is_admin: true }], responses: {},
+    ['paper', 'トイレットペーパー', 'パック', 1, 1, 'Amazon定期便', 698],
+    ['tissue', 'ティッシュ', '箱', 2, 1, null, 160],
+    ['cleaner', 'お風呂の洗剤', '袋', 2, 1, '楽天', 340],
+    ['rice', 'お米', '袋', 1, 0, null, 3480],
+  ].map(([id, name, unit, quantity, threshold, default_store, default_unit_price_yen]) =>
+    ({ id, name, unit, quantity, threshold, default_store, default_unit_price_yen }))
+  const prices = new Map(sample.map(product => [product.id, product.default_unit_price_yen]))
+  const sampleDate = Date.now()
+  const seed = () => ({
+    products: sample.map(product => ({ ...product })),
+    movements: [
+      { id: 'sample-tissue-use', kind: 'use', product_id: 'tissue', quantity: 1, actor_name: 'はな', created_at: new Date(sampleDate).toISOString() },
+      { id: 'sample-tissue-purchase', kind: 'purchase', product_id: 'tissue', quantity: 3, purchase_total_yen: 480, purchase_price_source: 'registered', actor_name: 'ゆうすけ', created_at: new Date(sampleDate - 86400000).toISOString() },
+      { id: 'sample-cleaner-purchase', kind: 'purchase', product_id: 'cleaner', quantity: 2, purchase_total_yen: 680, actor_name: 'はな', created_at: new Date(sampleDate - 2 * 86400000).toISOString() },
+      { id: 'sample-paper-purchase', kind: 'purchase', product_id: 'paper', quantity: 1, purchase_total_yen: 698, actor_name: 'ゆうすけ', created_at: new Date(sampleDate - 10 * 86400000).toISOString() },
+      { id: 'sample-rice-purchase', kind: 'purchase', product_id: 'rice', quantity: 1, purchase_total_yen: 3480, actor_name: 'はな', created_at: new Date(sampleDate - 20 * 86400000).toISOString() },
+    ],
+    members: [
+      { id: 'me', display_name: 'ゆうすけ', is_admin: true },
+      { id: 'demo-family', display_name: 'はな', is_admin: false },
+    ],
+    devices: [
+      { id: 'current', created_at: new Date(sampleDate).toISOString(), is_current: true },
+      { id: 'extra', created_at: new Date(sampleDate - 86400000).toISOString(), is_current: false },
+    ],
+    nameChanges: [],
+    householdName: defaultHome.name,
+    responses: {},
+  })
+  const read = () => {
+    const defaults = seed()
+    const saved = JSON.parse(localStorage.getItem(storageKey) || 'null')
+    if (!saved) return defaults
+    const products = saved.products.map(product => product.default_unit_price_yen === undefined && prices.has(product.id)
+      ? { ...product, default_unit_price_yen: prices.get(product.id) } : product)
+    return { ...defaults, ...saved, products, members: saved.devices ? saved.members : defaults.members }
   }
   return {
     isDemo: true,
     async session() { return { user: { id: 'me' } } },
-    async homes() { return [defaultHome] },
-    async load() { return read() },
+    async homes() {
+      const state = read()
+      return [{ ...defaultHome, name: state.householdName, display_name: state.members[0].display_name }]
+    },
+    async load() {
+      const { products, movements, members, nameChanges, householdName } = read()
+      return { products, movements, members, nameChanges, householdName }
+    },
     async rpc(name, p) {
       const state = read()
       if (state.responses[p.p_request_id]) return state.responses[p.p_request_id]
       let product = state.products.find(row => row.id === p.p_product_id)
       let movement
       let response = {}
-      if (product?.archived_at && ['adjust_stock', 'record_purchase', 'record_quick_purchase'].includes(name)) throw new Error('PRODUCT_ARCHIVED')
+      if (name === 'list_my_devices') return state.devices
+      if (name === 'revoke_my_device') state.devices = state.devices.filter(device => device.id !== p.p_device_id)
+      if (name === 'revoke_member') state.members = state.members.filter(member => member.id !== p.p_member_id)
+      if (name === 'rename_household' || name === 'rename_my_display_name') {
+        const member = state.members[0]
+        const household = name === 'rename_household'
+        const oldName = household ? state.householdName : member.display_name
+        const newName = household ? p.p_name : p.p_display_name
+        if (!newName) throw new Error('BAD_INPUT')
+        if (newName !== oldName) {
+          state.nameChanges.unshift({
+            id: crypto.randomUUID(), kind: household ? 'household_name' : 'display_name',
+            actor_name: member.display_name, old_name: oldName, new_name: newName, created_at: new Date().toISOString(),
+          })
+          if (household) state.householdName = newName
+          else member.display_name = newName
+        }
+      }
+      if (product?.archived_at && ['adjust_stock', 'record_purchase', 'record_quick_purchase', 'record_order_delivery', 'set_product_order'].includes(name)) throw new Error('PRODUCT_ARCHIVED')
       if (name === 'create_product' || name === 'create_product_with_price') {
         if (p.p_barcode && state.products.some(row => row.barcode === p.p_barcode)) throw new Error('BARCODE_EXISTS')
         product = { id: crypto.randomUUID(), name: p.p_name, unit: p.p_unit, barcode: p.p_barcode, quantity: p.p_quantity, threshold: p.p_threshold, default_store: p.p_default_store, default_unit_price_yen: p.p_default_unit_price_yen ?? null, units_per_purchase: p.p_units_per_purchase ?? 1 }
@@ -87,7 +140,24 @@ function demo() {
         product.quantity += delta
         movement = { kind, quantity: p.p_quantity, purchase_total_yen: p.p_total_yen ?? null }
       }
-      if (name === 'record_quick_purchase') {
+      if (name === 'set_product_order') {
+        if (p.p_ordered && !product.order_id) {
+          if (!isLow(product)) throw new Error('PURCHASE_NOT_NEEDED')
+          product.order_id = crypto.randomUUID()
+          product.ordered_store = product.trip_store ?? product.default_store
+        } else if (!p.p_ordered && product.order_id) {
+          if (product.order_id !== p.p_order_id) throw new Error('ORDER_CHANGED')
+          product.order_id = null
+          product.ordered_store = null
+        }
+      }
+      if (name === 'record_quick_purchase' || name === 'record_order_delivery') {
+        if (name === 'record_order_delivery') {
+          if (!product.order_id || product.order_id !== p.p_order_id) throw new Error('ORDER_CHANGED')
+          product.order_id = null
+          product.ordered_store = null
+          product.trip_store = null
+        }
         const quantity = product.units_per_purchase ?? 1
         const price = product.default_unit_price_yen ?? null
         product.quantity += quantity
@@ -142,7 +212,7 @@ function demo() {
 
       function addMovement(item, entry) {
         const id = crypto.randomUUID()
-        state.movements.unshift({ ...entry, id, product_id: item.id, actor_name: 'ゆうすけ', created_at: new Date().toISOString() })
+        state.movements.unshift({ ...entry, id, product_id: item.id, actor_name: state.members[0].display_name, created_at: new Date().toISOString() })
         return { movement_id: id, product_id: item.id, quantity: item.quantity, quantity_added: entry.quantity }
       }
     },

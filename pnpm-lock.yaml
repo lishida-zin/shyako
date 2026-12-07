@@ -8,9 +8,30 @@ importers:
 
   .:
     dependencies:
+      '@fontsource/biz-udgothic':
+        specifier: ^5.3.1
+        version: 5.3.1
       '@fontsource/biz-udpgothic':
         specifier: 5.3.0
         version: 5.3.0
+      '@fontsource/klee-one':
+        specifier: ^5.3.2
+        version: 5.3.2
+      '@fontsource/kosugi-maru':
+        specifier: ^5.3.1
+        version: 5.3.1
+      '@fontsource/m-plus-1p':
+        specifier: ^5.3.1
+        version: 5.3.1
+      '@fontsource/noto-sans-jp':
+        specifier: ^5.3.2
+        version: 5.3.2
+      '@fontsource/noto-serif-jp':
+        specifier: ^5.3.2
+        version: 5.3.2
+      '@fontsource/yomogi':
+        specifier: ^5.3.2
+        version: 5.3.2
       '@supabase/supabase-js':
         specifier: ^2.99.0
         version: 2.120.0
@@ -192,8 +213,29 @@ packages:
     cpu: [x64]
     os: [win32]
 
+  '@fontsource/biz-udgothic@5.3.1':
+    resolution: {integrity: sha512-3pLI6va8/kg+PSnA3EtR9u9RnGCA7ZF1+3SAc/NOrBKPcyeywwsIwxIPisT28jwK2CewRaVDllpCkkIrWrYutA==}
+
   '@fontsource/biz-udpgothic@5.3.0':
     resolution: {integrity: sha512-uBcdaC2/Bg7GEhzWSb2REs8azL1ys+KpI8TmPnJa2xtaD8DVMgsRbtIcEss8xjN5KRtp8E0+LFbG43FhkWZdPw==}
+
+  '@fontsource/klee-one@5.3.2':
+    resolution: {integrity: sha512-YdLqyxH9u84kdFD4juuz3LlHCFIKGjPkLPOYID2+emWkMPCjIueTC1xDlB+aSUAS34Ecj5Pb4udYNaJ8M61suA==}
+
+  '@fontsource/kosugi-maru@5.3.1':
+    resolution: {integrity: sha512-SCVikhbNtBgE3OEBbV5zX+rM5hVjtdD+swZHhe+l1RNo02cg2DVAwqNnmQWiXlh0cWdLTqzwMOcVUv7sdvl/uw==}
+
+  '@fontsource/m-plus-1p@5.3.1':
+    resolution: {integrity: sha512-bh4JjW9gGdNgS4cTWmyMRNs8lvnJIp9R1YI9mBKMLVvI+vCT/95iQmx2CeGO4IhrIjnevTeVUyvMhg40HA2M5w==}
+
+  '@fontsource/noto-sans-jp@5.3.2':
+    resolution: {integrity: sha512-u0L7ctzYPVNcNXSgnclPMaf/VTTmT5bE4FucRZFpQKnezCx9Q2HNFBgMGy6U6FfYkxdymu5WWstp3dxicyRsnA==}
+
+  '@fontsource/noto-serif-jp@5.3.2':
+    resolution: {integrity: sha512-vlykINRu2R4UgPfbf/Mh5KtgV+QWsAy6C0hMnLweIJdBAk05N5kim/MWG25R4TJRMbIDW03wQ+kKl/OyiX2L4Q==}
+
+  '@fontsource/yomogi@5.3.2':
+    resolution: {integrity: sha512-ftf1IOaXf5ctOHagv9kcsfs9TJFxAbgiFGGDFG3JZ6Z0SkgxFZ1Ae/IZah0T4sKzw9E7juPDrq5WabvewkvvwQ==}
 
   '@rollup/rollup-android-arm-eabi@4.70.0':
     resolution: {integrity: sha512-GvblXKeO/rBZ4swnV598HlKjmdAx2W7GRP2qhl6I2gRrezdhbeSRsqBeIKuJt73QeuJ/JiHvvlJyRxs8GKlQyg==}
@@ -721,7 +763,21 @@ snapshots:
   '@esbuild/win32-x64@0.28.2':
     optional: true
 
+  '@fontsource/biz-udgothic@5.3.1': {}
+
   '@fontsource/biz-udpgothic@5.3.0': {}
+
+  '@fontsource/klee-one@5.3.2': {}
+
+  '@fontsource/kosugi-maru@5.3.1': {}
+
+  '@fontsource/m-plus-1p@5.3.1': {}
+
+  '@fontsource/noto-sans-jp@5.3.2': {}
+
+  '@fontsource/noto-serif-jp@5.3.2': {}
+
+  '@fontsource/yomogi@5.3.2': {}
 
   '@rollup/rollup-android-arm-eabi@4.70.0':
     optional: true

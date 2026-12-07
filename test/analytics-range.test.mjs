@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { calendarDate, dateRange, historySummaryForRange } from '../src/inventory.js'
+import { calendarDate, dateRange, historySummaryForRange, purchaseSpendingByPeriod } from '../src/inventory.js'
 
 test('今日の日付は日本時間の午前0時に切り替わる', () => {
   assert.equal(calendarDate(new Date('2026-04-30T14:59:59.999Z')), '2026-04-30')
@@ -75,4 +75,21 @@ test('6か月の期間では使用数から月あたりを計算する', () => {
   const range = dateRange({ period: 'from6', start: '2026-01-01' })
   const records = [{ kind: 'use', quantity: 9, created_at: '2026-04-01T00:00:00Z' }]
   assert.equal(historySummaryForRange(records, range).monthlyUse, 1.5)
+})
+
+test('購入額のグラフを日本時間の週や月に分け、取り消しと空欄を外す', () => {
+  const records = [
+    { id: 'before-midnight', kind: 'purchase', purchase_total_yen: 500, created_at: '2026-05-03T14:59:59.999Z' },
+    { id: 'after-midnight', kind: 'purchase', purchase_total_yen: 700, created_at: '2026-05-03T15:00:00.000Z' },
+    { id: 'unknown', kind: 'purchase', purchase_total_yen: null, created_at: '2026-05-04T00:00:00.000Z' },
+    { id: 'cancelled', kind: 'purchase', purchase_total_yen: 320, created_at: '2026-05-04T08:00:00.000Z' },
+    { id: 'next', kind: 'purchase', purchase_total_yen: 320, created_at: '2026-05-04T15:00:00.000Z' },
+    { kind: 'undo', reverses: 'cancelled', created_at: '2026-05-11T00:00:00.000Z' },
+  ]
+  const week = dateRange({ period: 'range', start: '2026-05-03', end: '2026-05-04' })
+  const halfYear = dateRange({ period: 'from6', start: '2026-01-01' })
+  assert.deepEqual(purchaseSpendingByPeriod(records, week), {
+    granularity: 'week', rows: [['2026-04-27', 500], ['2026-05-04', 700]],
+  })
+  assert.deepEqual(purchaseSpendingByPeriod(records, halfYear), { granularity: 'month', rows: [['2026-05', 1520]] })
 })

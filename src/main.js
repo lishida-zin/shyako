@@ -2,16 +2,44 @@ import '@fontsource/biz-udpgothic/400.css'
 import '@fontsource/biz-udpgothic/700.css'
 import './style.css'
 import { connect } from './api.js'
+import { isTheme, themes } from './themes.js'
+import { fonts, isFont } from './fonts.js'
 import { makeAccessLink, readAccessLink } from './device-links.js'
-import { calendarDate, dateRange, groupShopping, historySummaryForRange, isLow, mutationQueue, undoPreview } from './inventory.js'
+import { calendarDate, dateRange, groupShopping, historySummaryForRange, isLow, mutationQueue, purchaseSpendingByPeriod, undoPreview } from './inventory.js'
 import { createPhotoCamera, packagePhoto, readPackagePhoto, requestPhotoSuggestion } from './photo.js'
 import { filterRecords, recordPeople, recordsWithNameChanges } from './record-filters.js'
 
 const app = document.querySelector('#app')
 const api = connect()
+const paletteParam = new URLSearchParams(location.search).get('palette')
+const themeKey = api?.isDemo ? 'shyako-demo-theme' : 'shyako-theme'
+const savedTheme = localStorage.getItem(themeKey)
+let palette = isTheme(paletteParam) ? paletteParam : isTheme(savedTheme) ? savedTheme : 'classic'
+const fontKey = api?.isDemo ? 'shyako-demo-font' : 'shyako-font'
+const savedFont = localStorage.getItem(fontKey)
+let font = isFont(savedFont) ? savedFont : 'default'
+let fontRequest = 0
+applyTheme(palette)
+applyFont(font).catch(() => {})
+
+async function applyFont(id) {
+  const request = ++fontRequest
+  const choice = fonts[id]
+  await choice.load?.()
+  if (request !== fontRequest) return false
+  document.documentElement.style.setProperty('--chosen-font', JSON.stringify(choice.family))
+  font = id
+  return true
+}
+
+function applyTheme(theme) {
+  document.documentElement.dataset.palette = theme
+  const background = getComputedStyle(document.documentElement).backgroundColor
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', background)
+}
 const queue = mutationQueue()
 const state = { page: 'stock', stockMode: 'active', historyMode: 'records', homes: [], products: [], movements: [], members: [], nameChanges: [], statsPeriod: 'past1', recordFilters: {}, busy: false }
-const labels = { stock: '在庫', shopping: '買い足し', history: '記録と集計', family: '家族' }
+const labels = { stock: '在庫', shopping: '買い足し', history: '記録と集計', family: '設定' }
 const reasons = {
   BAD_INPUT: '入力した名前や数を確認してください。',
   BARCODE_EXISTS: 'このバーコードの商品は登録済みです。',
@@ -28,6 +56,7 @@ const reasons = {
   ALREADY_UNDONE: 'この記録はすでに取り消されています。',
   NOT_ALLOWED: '操作するには、世帯に参加してください。',
   PURCHASE_NOT_NEEDED: 'この商品は買い足し一覧から外れました。',
+  ORDER_CHANGED: 'この注文はすでに変更されています。画面を開き直して確認してください。',
   PRODUCT_ARCHIVED: 'この商品はアーカイブにあります。在庫一覧に戻すと記録できます。',
 }
 const date = new Intl.DateTimeFormat('ja-JP', { timeZone: 'Asia/Tokyo', dateStyle: 'medium', timeStyle: 'short' })
@@ -78,10 +107,11 @@ function draw() {
   const home = state.home
   const focus = document.activeElement?.dataset
   document.querySelector('#home-name').textContent = api?.isDemo ? 'おためし用' : home?.name || ''
+  app.dataset.section = home ? state.page : 'stock'
   nav.hidden = !home
   stockHeading.innerHTML = home && state.page === 'stock' ? stockHeader() : ''
-  const lowCount = activeProducts().filter(isLow).length
-  nav.innerHTML = home ? Object.entries(labels).map(([key, label]) => `<button type="button" data-action="page" data-id="${key}" ${key === state.page ? 'aria-current="page"' : ''}>${label}${key === 'shopping' && lowCount ? ` (${lowCount})` : ''}</button>`).join('') : ''
+  const lowCount = activeProducts().filter(product => isLow(product) && !product.order_id).length
+  nav.innerHTML = home ? Object.entries(labels).map(([key, label]) => `<button type="button" data-action="page" data-id="${key}" data-section="${key}" ${key === state.page ? 'aria-current="page"' : ''}>${label}${key === 'shopping' && lowCount ? ` (${lowCount})` : ''}</button>`).join('') : ''
   screen.innerHTML = !api ? '<h2>準備中です</h2><p>在庫の保存先を設定すると、家族で使えるようになります。</p>' : !home ? welcome() : ({ stock, shopping, history, family })[state.page]()
   if (focus?.action) {
     const next = [...app.querySelectorAll('[data-action]')].find(elem => elem.dataset.action === focus.action && elem.dataset.id === focus.id)
@@ -97,8 +127,8 @@ function welcome() {
 }
 
 function stockHeader() {
-  if (state.stockMode === 'archive') return `<div class="title-row"><div><h2>アーカイブ</h2><p class="muted">また使う商品を在庫一覧に戻せます。</p></div>${button('在庫一覧へ', 'stock-mode', 'active')}</div>`
-  return `<div class="title-row"><div><h2>在庫</h2><p class="muted">予備を出したら「使った」。</p></div><div class="stock-heading-actions">${activeProducts().length ? button('まとめて記録', 'batch-all', '', 'batch-button') : ''}${button('商品を追加', 'add', '', 'add-product')}</div></div>`
+  if (state.stockMode === 'archive') return `<div class="title-row page-heading"><div><h2>アーカイブ</h2><p class="muted">また使う商品を在庫一覧に戻せます。</p></div>${button('在庫一覧へ', 'stock-mode', 'active')}</div>`
+  return `<div class="title-row page-heading"><div><h2>在庫</h2><p class="muted">予備を出したら「使った」。</p></div><div class="stock-heading-actions">${activeProducts().length ? button('まとめて記録', 'batch-all', '', 'batch-button') : ''}${button('商品を追加', 'add', '', 'add-product')}</div></div>`
 }
 
 function stock() {
@@ -107,7 +137,8 @@ function stock() {
   const products = activeProducts()
   const archiveButton = archived.length ? `<div class="archive-tools">${button(`アーカイブ (${archived.length})`, 'stock-mode', 'archive', 'secondary')}</div>` : ''
   if (!products.length) return `${archiveButton}<p class="panel">在庫一覧に商品がありません。</p>`
-  return `${archiveButton}<ul class="inventory-items">${products.map(product => `<li class="stock-item"><div class="product-main"><h3>${escape(product.name)}</h3><div class="product-meta"><span>${remaining(product)}</span>${isLow(product) ? '<strong class="low">そろそろ買い足し</strong>' : ''}</div></div>
+  return `${archiveButton}<ul class="inventory-items">${products.map(product => `<li class="stock-item" data-low="${isLow(product) && !product.order_id}"><div class="product-main"><h3>${escape(product.name)}</h3><div class="product-meta"><span>${remaining(product)}</span>${product.order_id ? '<strong class="order-status">注文済み</strong>' : isLow(product) ? '<strong class="low">そろそろ買い足し</strong>' : ''}</div>
+    ${api.isDemo && product.default_unit_price_yen != null ? `<p class="muted demo-price">いつもの値段　${yen(product.default_unit_price_yen)}</p>` : ''}</div>
     <div class="stock-actions">
       ${button(`買った${unitsPerPurchase(product) > 1 ? `<small>${unitsPerPurchase(product)}${escape(product.unit)}増える</small>` : ''}`, 'purchase', product.id, 'primary daily-action', unitsPerPurchase(product) > 1 ? `${product.name}を買った。${unitsPerPurchase(product)}${product.unit}増える` : `${product.name}を買った`)}
       ${button('使った', 'use', product.id, 'use daily-action', `${product.name}を使った`)}
@@ -121,12 +152,32 @@ function archiveList(products) {
 }
 
 function shopping() {
-  const groups = groupShopping(activeProducts())
-  return `<h2>買い足し</h2><p class="muted">買う場所が決まったら、今回の購入先を選べます。</p>${!groups.size ? '<p class="panel">今は買い足す物がありません。</p>' : [...groups].map(([store, products]) => `<section class="store"><h3>${escape(store)}</h3><ul class="stock-list">${products.map(product => `<li class="row"><div><strong>${escape(product.name)}</strong><br>${remaining(product)}</div><div class="actions">${button('購入先を選ぶ', 'store', product.id, '', `${product.name}の購入先を選ぶ`)}${button('届いた数を記録', 'arrived', product.id, 'primary', `${product.name}の届いた数を記録`)}</div></li>`).join('')}</ul></section>`).join('')}`
+  const products = activeProducts()
+  const waiting = groupShopping(products)
+  const orders = groupShopping(products, true)
+  return `<div class="page-heading"><h2>買い足し</h2><p>買う場所が決まったら、今回の購入先を選べます。</p></div>
+    ${!waiting.size && !orders.size ? '<p class="panel">今は買い足す物がありません。</p>' : ''}
+    ${waiting.size ? `<section class="shopping-group" aria-labelledby="waiting-title"><h3 id="waiting-title">これから買う</h3>${shoppingGroups(waiting)}</section>` : ''}
+    ${orders.size ? `<section class="shopping-group" aria-labelledby="orders-title"><h3 id="orders-title">注文済み</h3>${shoppingGroups(orders, true)}</section>` : ''}`
+}
+
+function shoppingGroups(groups, ordered = false) {
+  return [...groups].map(([store, products]) => `<section class="store${ordered ? ' ordered-store' : ''}"><h4>${escape(store)}</h4>
+    <ul class="stock-list">${products.map(product => {
+      const result = `${unitsPerPurchase(product)}${escape(product.unit)}増える`
+      const actions = ordered
+        ? button(`届いた<small>${result}</small>`, 'finish-order', product.id, 'primary order-arrived', `${product.name}が届いた。${unitsPerPurchase(product)}${product.unit}増える`)
+          + button('注文済みを取り消す', 'cancel-order', product.id, 'secondary', `${product.name}の注文済みを取り消す`)
+        : button('購入先を選ぶ', 'store', product.id, '', `${product.name}の購入先を選ぶ`)
+          + button('注文済みにする', 'mark-order', product.id, 'order-button', `${product.name}を注文済みにする`)
+          + button('届いた数を記録', 'arrived', product.id, 'primary', `${product.name}の届いた数を記録`)
+      return `<li class="row"><div><strong>${escape(product.name)}</strong><br>${remaining(product)}</div><div class="actions">${actions}</div></li>`
+    }).join('')}</ul>
+  </section>`).join('')
 }
 
 function history() {
-  return `<h2>記録と集計</h2><div class="actions history-views" role="group" aria-label="記録と集計の表示切り替え">
+  return `<div class="page-heading"><h2>記録と集計</h2></div><div class="actions history-views" role="group" aria-label="記録と集計の表示切り替え">
     ${[['records', '記録'], ['summary', '集計']].map(([mode, label]) => `<button type="button" data-action="history-mode" data-id="${mode}" aria-pressed="${state.historyMode === mode}">${label}</button>`).join('')}
     </div>${state.historyMode === 'summary' ? historyStats() : historyRecords()}`
 }
@@ -140,7 +191,7 @@ function historyStats() {
   const period = state.statsPeriod
   const range = dateRange({ period, start, end })
   const filters = `<div class="filters analytics-filters">
-      <label>集計する商品<select id="stats-product">${options([['', '全体'], ...productChoices()], product?.id ?? '')}</select></label>
+      <label>集計する範囲<select id="stats-product">${options([['', '全体（すべての商品）'], ...productChoices()], product?.id ?? '')}</select></label>
       <label>集計する期間<select id="stats-period">${periodOptions(period)}</select></label>
     </div>
     ${period.startsWith('from') || period === 'range' ? `<div class="filters analytics-filters">
@@ -153,17 +204,46 @@ function historyStats() {
     ${product ? oneProductStats(product, range) : allProductStats(range)}`
 }
 
-function oneProductStats(product, range) {
-  const totals = historySummaryForRange(state.movements.filter(row => row.product_id === product.id), range)
-  const unit = escape(product.unit)
+function chartTrack(value, scale, type) {
+  return `<div class="chart-track" aria-hidden="true"><span class="${type}" style="width:${value / scale * 100}%"></span></div>`
+}
+
+function quantityBars(totals, unit) {
   const max = Math.max(totals.purchase, totals.use, 1)
+  return `<div class="counts-chart">
+    ${[[totals.purchase, '買った数', 'bar-paid'], [totals.use, '使った数', 'bar-used']].map(([count, label, type]) => `<div class="count-row">
+      <div class="row"><span>${label}</span><strong>${amount.format(count)}${unit}</strong></div>
+      ${chartTrack(count, max, type)}
+    </div>`).join('')}
+  </div>`
+}
+
+function spendingChart(records, range) {
+  const { granularity, rows } = purchaseSpendingByPeriod(records, range)
+  if (!rows.length) return ''
+  const title = { week: '週ごとの購入額', month: '月ごとの購入額', year: '年ごとの購入額' }[granularity]
+  const format = key => {
+    const [year, month, day] = key.split('-').map(Number)
+    if (granularity === 'week') return `${month}月${day}日の週`
+    return granularity === 'month' ? `${year}年${month}月` : `${year}年`
+  }
+  const max = rows.reduce((largest, [, value]) => Math.max(largest, value), 1)
+  return `<section class="panel spending-chart" aria-labelledby="spending-title">
+    <h3 id="spending-title">${title}</h3>
+    <p class="muted chart-note">金額の記録がある時期を表示しています。</p>
+    <ol class="chart-rows">${rows.map(([key, value]) => `<li class="count-row">
+      <div class="row"><span>${format(key)}</span><strong>${yen(value)}</strong></div>
+      ${chartTrack(value, max, 'bar-spending')}
+    </li>`).join('')}</ol>
+  </section>`
+}
+
+function oneProductStats(product, range) {
+  const records = state.movements.filter(row => row.product_id === product.id)
+  const totals = historySummaryForRange(records, range)
+  const unit = escape(product.unit)
   return `<section class="panel" aria-labelledby="product-summary"><h3 id="product-summary">${escape(product.name)}</h3>
-      <div class="counts-chart">
-        ${[[totals.purchase, '買った数', 'bar-paid'], [totals.use, '使った数', 'bar-used']].map(([count, label, cls]) => `<div class="count-row">
-          <div class="row"><span>${label}</span><strong>${amount.format(count)}${unit}</strong></div>
-          <div class="chart-track" aria-hidden="true"><span class="${cls}" style="width:${count / max * 100}%"></span></div>
-        </div>`).join('')}
-      </div>
+      ${quantityBars(totals, unit)}
       <dl class="metrics">
         ${totals.monthlyUse == null ? '' : `<div><dt>月あたりに使った数</dt><dd>${amount.format(totals.monthlyUse)}${unit}</dd></div>`}
         <div><dt>買った金額</dt><dd>${totals.pricedPurchases ? yen(totals.spending) : '記録なし'}</dd></div>
@@ -171,7 +251,7 @@ function oneProductStats(product, range) {
       </dl>
       ${totals.unpricedPurchases ? `<p class="muted">金額が空欄の購入${totals.unpricedPurchases}件は、金額の集計から外れています。</p>` : ''}
       ${totals.registeredPurchases ? `<p class="muted">いつもの値段で記録した購入を${totals.registeredPurchases}件含みます。</p>` : ''}
-    </section>`
+    </section>${spendingChart(records, range)}`
 }
 
 function allProductStats(range) {
@@ -187,21 +267,26 @@ function allProductStats(range) {
   if (!products.length) return '<p class="panel">この期間の購入・使用の記録はありません。</p>'
   const household = historySummaryForRange(state.movements, range)
   const max = Math.max(products[0].totals.spending, 1)
-  return `<section class="panel summary-total" aria-labelledby="total-label"><h3 id="total-label">家の購入額</h3>
-    <strong class="total-yen">${household.pricedPurchases ? yen(household.spending) : '記録なし'}</strong>
+  const bought = products.filter(({ totals }) => totals.purchase > 0).length
+  const used = products.filter(({ totals }) => totals.use > 0).length
+  return `<section class="panel summary-total" aria-labelledby="total-label">
+    <h3 id="total-label">全体の集計</h3>
+    <dl class="overview-metrics">
+      <div class="overview-spending"><dt>家の購入額</dt><dd>${household.pricedPurchases ? yen(household.spending) : '記録なし'}</dd></div>
+      <div><dt>買った商品</dt><dd>${amount.format(bought)}種類</dd></div>
+      <div><dt>使った商品</dt><dd>${amount.format(used)}種類</dd></div>
+    </dl>
     ${household.registeredPurchases ? `<p class="muted">うち、いつもの値段で記録した分は ${yen(household.registeredSpending)}。</p>` : ''}
     ${household.unpricedPurchases ? `<p class="muted">金額が空欄の購入 ${household.unpricedPurchases}件。</p>` : ''}
     </section>
+    ${spendingChart(state.movements, range)}
     <h3>商品ごとの記録</h3>
     ${household.spending ? `<p class="muted chart-note">棒の長さで購入額を比べられます。${household.registeredPurchases ? 'しま模様は、いつもの値段で記録した金額です。' : ''}</p>` : ''}
     <ul class="inventory-items summary-list">${products.map(({ product, totals }) => {
       const unit = escape(product.unit)
       return `<li class="panel summary-item"><h4>${escape(product.name)}</h4>
-        <dl class="metrics summary-metrics">
-          <div><dt>買った数</dt><dd>${amount.format(totals.purchase)}${unit}</dd></div>
-          <div><dt>使った数</dt><dd>${amount.format(totals.use)}${unit}</dd></div>
-          <div><dt>購入額</dt><dd>${totals.pricedPurchases ? yen(totals.spending) : '記録なし'}</dd></div>
-        </dl>
+        ${quantityBars(totals, unit)}
+        <div class="row spending-total"><span>購入額</span><strong>${totals.pricedPurchases ? yen(totals.spending) : '記録なし'}</strong></div>
         ${totals.spending ? `<div class="chart-track" aria-hidden="true"><span class="bar-paid" style="width:${(totals.spending - totals.registeredSpending) / max * 100}%"></span><span class="bar-registered" style="width:${totals.registeredSpending / max * 100}%"></span></div>` : ''}
         ${totals.registeredPurchases ? `<p class="muted">うち、いつもの値段 ${yen(totals.registeredSpending)}</p>` : ''}
         ${totals.unpricedPurchases ? `<p class="muted">金額が空欄の購入 ${totals.unpricedPurchases}件</p>` : ''}
@@ -229,7 +314,7 @@ function historyRecords() {
     ${rows.length ? `<ul class="activity">${rows.map(record => {
       const at = date.format(new Date(record.created_at))
       if (nameChangeLabel[record.kind]) return `<li class="row"><div class="movement-details">
-        <strong>${nameChangeLabel[record.kind]}</strong><dl class="name-change">
+        <strong class="record-kind">${nameChangeLabel[record.kind]}</strong><dl class="name-change">
         <div><dt>前の名前</dt><dd>${escape(record.old_name)}</dd></div>
         <div><dt>新しい名前</dt><dd>${escape(record.new_name)}</dd></div></dl>
         <span class="muted">${at}　${escape(record.actor_name)}</span></div></li>`
@@ -238,26 +323,44 @@ function historyRecords() {
       const canOpen = item && undoPreview(record, item.quantity, undone)
       const price = record.purchase_total_yen == null ? '' : `<span>${yen(record.purchase_total_yen)}${record.purchase_price_source === 'registered' ? '（いつもの値段）' : ''}</span>`
       return `<li class="row" id="record-${escape(record.id)}" tabindex="-1"><div class="movement-details"><strong>${escape(item?.name)}</strong>
-        <div class="movement-amount"><span>${record.quantity}${escape(item?.unit)}</span><span>${kind}${undone.has(record.id) ? '（取り消し済み）' : ''}</span>${price}</div>
+        <div class="movement-amount"><span>${record.quantity}${escape(item?.unit)}</span><span class="record-kind" data-kind="${record.kind}">${kind}${undone.has(record.id) ? '（取り消し済み）' : ''}</span>${price}</div>
         <span class="muted">${at}　${escape(record.actor_name)}</span></div>
         ${canOpen ? button('記録を取り消す', 'review-undo', record.id, 'danger-outline', `${item.name}の「${kind}」を取り消す。${at}`) : ''}</li>`
     }).join('')}</ul>` : `<p class="panel">${filterCount ? 'この条件に合う記録はありません。' : 'まだ記録がありません。'}</p>`}`
 }
 
 function family() {
-  return `<h2>家族</h2>${state.homes.length > 1 ? `<label>使う世帯<select id="household">${options(state.homes.map(home => [home.id, home.name]), state.home.id)}</select></label>` : ''}
-    ${api.isDemo ? '<p class="panel">このおためし画面の記録は、このブラウザーに保存されます。</p>' : `<div class="family-access">
-      <section class="panel"><h3>自分の端末</h3><p>別のスマホやパソコンでも、同じ名前で使えます。</p>
+  return `<div class="page-heading"><h2>設定</h2></div>
+    <section class="panel theme-panel">
+      <label for="theme-palette">テーマカラー</label>
+      <select id="theme-palette">${options(Object.entries(themes), palette)}</select>
+      <div class="theme-colors" aria-hidden="true"><span></span><span></span><span></span><span></span></div>
+      <p id="theme-status" class="muted preference-status" role="status"></p>
+    </section>
+    <section class="panel theme-panel">
+      <label for="font-choice">文字の種類</label>
+      <select id="font-choice">${options(Object.entries(fonts).map(([id, choice]) => [id, choice.label]), font)}</select>
+      <p class="font-sample">トイレットペーパー　のこり2パック</p>
+      <p id="font-status" class="muted preference-status" role="status"></p>
+    </section>
+    <h3 class="family-member-heading">家族と端末</h3>
+    ${api.isDemo ? '<p class="muted">おためし版では、操作はこのブラウザーにだけ保存されます。</p>' : ''}
+    ${state.homes.length > 1 ? `<label>使う世帯<select id="household">${options(state.homes.map(home => [home.id, home.name]), state.home.id)}</select></label>` : ''}
+    <div class="family-access">
+      <section class="panel family-devices"><h3>自分の端末</h3><p>別のスマホやパソコンでも、同じ名前で使えます。</p>
         <div class="actions">${button('自分の端末を追加', 'device-link', '', 'primary')}${button('使っている端末', 'devices')}</div></section>
-      ${state.home.is_admin ? `<section class="panel"><h3>家族の参加</h3><p>招待された人は、自分の名前で在庫を使えます。</p>
+      ${state.home.is_admin ? `<section class="panel family-invite"><h3>家族の参加</h3><p>招待された人は、自分の名前で在庫を使えます。</p>
         ${button('家族を招待する', 'invite', '', 'primary')}</section>` : ''}
-      <section class="panel"><h3>名前の設定</h3>
+      <section class="panel family-names"><h3>名前の設定</h3>
         <p>世帯の名前　<strong>${escape(state.home.name)}</strong><br>自分の表示名　<strong>${escape(state.home.display_name)}</strong></p>
         <div class="actions">${state.home.is_admin ? button('世帯の名前を変更', 'rename-household') : ''}
           ${button('自分の表示名を変更', 'rename-display')}</div></section>
-    </div>`}
-    <ul class="activity">${state.members.map(member => `<li class="row"><span><strong>${escape(member.display_name)}</strong>${member.is_admin ? '（管理者）' : ''}${member.id === state.home.member_id ? '　自分' : ''}</span>${state.home.is_admin && !member.is_admin ? button('参加を解除', 'revoke', member.id) : ''}</li>`).join('')}</ul>
-    ${api.isDemo ? '' : `<div class="actions">${button('別の世帯に参加', 'join')}${button('別の世帯を作る', 'create-home')}${button('管理者の復旧', 'recover')}</div>`}`
+    </div>
+    <h3 class="family-member-heading">参加している人</h3><ul class="activity">${state.members.map(member => `<li class="row"><span><strong>${escape(member.display_name)}</strong>${member.is_admin ? '（管理者）' : ''}${member.id === state.home.member_id ? '　自分' : ''}</span>${state.home.is_admin && !member.is_admin ? `<div class="actions">
+      ${button('端末を追加', 'family-device-link', member.id, 'family-device-button', `${member.display_name}の端末を追加`)}
+      ${button('参加を解除', 'revoke', member.id, '', `${member.display_name}の参加を解除`)}
+      </div>` : ''}</li>`).join('')}</ul>
+    <div class="actions">${button('別の世帯に参加', 'join')}${button('別の世帯を作る', 'create-home')}${button('管理者の復旧', 'recover')}</div>`
 }
 
 function modal(title, fields, submit = '保存する', confirmation = false) {
@@ -329,9 +432,9 @@ async function refresh(force = false) {
 
 async function setHome(id, explicit = false) {
   state.homes = await api.homes(await api.session())
-  const selected = id || state.home?.id || localStorage.getItem('shyako-active-home')
+  const selected = id || state.home?.id || (!api.isDemo && localStorage.getItem('shyako-active-home'))
   const home = state.homes.find(item => item.id === selected) || state.homes[0]
-  if (home) localStorage.setItem('shyako-active-home', home.id)
+  if (home && !api.isDemo) localStorage.setItem('shyako-active-home', home.id)
   if (explicit || home?.id !== state.home?.id) {
     Object.assign(state, { page: 'stock', stockMode: 'active', recordFilters: {}, statsProduct: '', products: [], movements: [], members: [], nameChanges: [], pending: null })
     show('')
@@ -653,6 +756,20 @@ async function scanBarcode() {
   }
 }
 
+function changeOrder(product, ordered) {
+  return simple('set_product_order', { p_product_id: product.id, p_ordered: ordered, p_order_id: product.order_id ?? null }, async () => {
+    show(ordered ? `${product.name}を注文済みにしました。` : `${product.name}の注文済みを取り消しました。`)
+    await refresh(true)
+  })
+}
+
+function finishOrder(product) {
+  const action = queue.prepare('record_order_delivery', { p_product_id: product.id, p_order_id: product.order_id })
+  return send(action, result => ({
+    text: `${product.name}が届きました。${result.quantity_added}${product.unit}追加しました。`,
+  }))
+}
+
 function recordDelivery(product) {
   const form = modal(`${product.name}の購入`, `${numberInput(`届いた数（${escape(product.unit)}）`, 'quantity', 1, 1, true)}${priceInput('払った合計（円・空欄でもOK）', 'total')}<p class="muted price-preview" aria-live="polite"></p>`)
   function previewPrice() {
@@ -768,6 +885,10 @@ function changeHome(action) {
     const params = action === 'create-home' ? { p_name: data.get('home').trim(), ...display }
       : action === 'join' ? { p_invite_code: state.invite || data.get('invite').trim(), ...display }
         : { p_recovery_code: data.get('recovery').trim() }
+    if (api.isDemo) {
+      modal(title, '<p>この操作は通常版で使えます。おためし版の世帯はこのまま使えます。</p>', '')
+      return
+    }
     return simple(rpc, params, async result => {
       if (action === 'join' && state.invite) {
         state.invite = ''
@@ -781,9 +902,9 @@ function changeHome(action) {
   })
 }
 
-async function showAccessLink(type, code) {
+async function showAccessLink(type, code, { displayName, sample = false } = {}) {
   const own = type === 'device'
-  const url = makeAccessLink(location.href, type, code)
+  const url = sample ? new URL(`?demo=1&palette=${palette}`, location.href).href : makeAccessLink(location.href, type, code)
   let qr = ''
   try {
     const { default: QRCode } = await import('qrcode')
@@ -794,17 +915,34 @@ async function showAccessLink(type, code) {
   }
   const target = own ? '追加する端末' : '招待する家族'
   const how = qr ? `${target}のカメラでQRコードを読むか、リンクを開いてください。` : `${target}でリンクを開いてください。`
-  info(own ? '自分の端末を追加' : '家族を招待する', `<p>${how}</p><p><strong>${own ? '10分以内' : '7日以内'}に1回使えます。</strong></p>${qr}
+  const title = displayName ? '家族の端末を追加' : (own ? '自分の端末を追加' : '家族を招待する')
+  const targetName = displayName ? `<p>追加する人　<strong>${escape(displayName)}</strong></p>` : ''
+  info(title, `${targetName}<p>${how}</p><p><strong>${sample ? '見本です。リンクを開くと、おためしページが開きます。' : `${own ? '10分以内' : '7日以内'}に1回使えます。`}</strong></p>${qr}
     <details><summary>リンクを表示</summary><p><code>${escape(url)}</code></p></details>
-    ${own ? '' : `<details><summary>招待コードを表示</summary><p><code>${escape(code)}</code></p></details>`}`, 'リンクをコピー')
+    ${own || sample ? '' : `<details><summary>招待コードを表示</summary><p><code>${escape(code)}</code></p></details>`}`, 'リンクをコピー')
 }
 
 function invite() {
+  if (api.isDemo) return showAccessLink('invite', '', { sample: true })
   return simple('create_invite', { p_household_id: state.home.id }, result => showAccessLink('invite', result.invite_code))
 }
 
 function deviceLink() {
+  if (api.isDemo) return showAccessLink('device', '', { sample: true })
   return simple('create_device_link', { p_household_id: state.home.id }, result => showAccessLink('device', result.device_code))
+}
+
+function familyDeviceLink(id) {
+  const member = state.members.find(item => item.id === id && !item.is_admin)
+  if (!member || !state.home.is_admin) return
+
+  const form = modal('家族の端末を追加', `<p>追加する人　<strong>${escape(member.display_name)}</strong></p><p>この人のスマホやパソコンで、今までと同じ名前で使えるようにします。</p>`, 'QRコードを表示')
+  form.querySelector('[data-action="close"]').focus()
+  formAction(form, () => {
+    if (api.isDemo) return showAccessLink('device', '', { displayName: member.display_name, sample: true })
+    return simple('create_family_device_link', { p_household_id: state.home.id, p_member_id: member.id },
+      result => showAccessLink('device', result.device_code, { displayName: result.display_name }))
+  })
 }
 
 function joinDevice() {
@@ -890,6 +1028,8 @@ app.addEventListener('click', async event => {
     }
     if (action === 'batch-all') recordTogether()
     if (action === 'arrived') recordDelivery(product)
+    if (action === 'mark-order' || action === 'cancel-order') await changeOrder(product, action === 'mark-order')
+    if (action === 'finish-order') await finishOrder(product)
     if (action === 'store' || action === 'settings') purchaseSettings(product, action === 'store')
     if (action === 'archive-product' || action === 'restore-product') archiveProduct(product, action === 'archive-product')
     if (action === 'stock-mode') {
@@ -910,6 +1050,7 @@ app.addEventListener('click', async event => {
     if (['create-home', 'join', 'recover'].includes(action)) changeHome(action)
     if (action === 'invite') await invite()
     if (action === 'device-link') await deviceLink()
+    if (action === 'family-device-link') familyDeviceLink(id)
     if (action === 'join-device') joinDevice()
     if (action === 'devices') await devices()
     if (action === 'revoke-device') revokeDevice(id)
@@ -936,6 +1077,34 @@ app.addEventListener('click', async event => {
 
 app.addEventListener('change', async event => {
   const { id, value } = event.target
+  if (id === 'theme-palette' && isTheme(value)) {
+    palette = value
+    applyTheme(palette)
+    localStorage.setItem(themeKey, palette)
+    if (paletteParam || api.isDemo) {
+      const url = new URL(location.href)
+      url.searchParams.set('palette', palette)
+      window.history.replaceState(null, '', url)
+    }
+    document.querySelector('#theme-status').textContent = `「${themes[palette]}」に変えました。`
+  }
+  if (id === 'font-choice' && isFont(value)) {
+    const status = document.querySelector('#font-status')
+    status.textContent = '文字を読み込んでいます。'
+    try {
+      if (await applyFont(value)) {
+        localStorage.setItem(fontKey, value)
+        const select = document.querySelector('#font-choice')
+        if (select) select.value = value
+        status.textContent = '文字の種類を変えました。'
+      }
+    } catch {
+      if (event.target.value === value) {
+        status.textContent = '文字を読み込めませんでした。もう一度試してください。'
+        event.target.value = font
+      }
+    }
+  }
   if (id === 'household') await setHome(value, true).catch(failure)
   if (id === 'stats-product') { state.statsProduct = value; draw(); document.getElementById(id)?.focus() }
   const recordField = { 'record-period': 'period', 'record-product': 'productId', 'record-person': 'person', 'record-kind': 'kind', 'record-start': 'start', 'record-end': 'end' }[id]

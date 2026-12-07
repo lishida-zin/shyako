@@ -69,6 +69,35 @@ function recognised(user, household) {
   return rpc(user, 'is_inventory_member', household);
 }
 
+test('管理者は登録ずみの家族の端末を追加できる', async () => {
+  const owner = randomUUID();
+  const family = randomUUID();
+  const extra = randomUUID();
+  const next = randomUUID();
+  const stranger = randomUUID();
+  const home = await createHome(owner);
+  const secondHome = await createHome(stranger);
+  const member = await invite(owner, family, home.household_id);
+  const args = [home.household_id, member.member_id];
+  await assert.rejects(rpc(family, 'create_family_device_link', ...args), /NOT_ALLOWED/);
+  await assert.rejects(rpc(owner, 'create_family_device_link', home.household_id, secondHome.member_id), /NOT_ALLOWED/);
+  await assert.rejects(rpc(owner, 'create_family_device_link', home.household_id, home.member_id), /NOT_ALLOWED/);
+  const { device_code } = await rpc(owner, 'create_family_device_link', ...args);
+  await assert.rejects(rpc(owner, 'join_device', device_code), /DEVICE_MEMBERSHIP_CONFLICT/);
+  await assert.rejects(rpc(family, 'join_device', device_code), /DEVICE_ALREADY_LINKED/);
+  assert.deepEqual(await rpc(extra, 'join_device', device_code), member);
+  assert.deepEqual(await rpc(extra, 'join_device', device_code), member);
+  await assert.rejects(rpc(next, 'join_device', device_code), /DEVICE_LINK_INVALID/);
+  const [view] = await rpc(extra, 'my_households');
+  assert.equal(view.member_id, member.member_id);
+  assert.equal(view.display_name, '家族');
+  assert.equal(view.is_admin, false);
+  const pending = await rpc(owner, 'create_family_device_link', ...args);
+  await rpc(owner, 'revoke_member', member.member_id);
+  await assert.rejects(rpc(next, 'join_device', pending.device_code), /DEVICE_LINK_INVALID/);
+  assert.deepEqual(await rpc(extra, 'my_households'), []);
+});
+
 test('移行前のメンバーと追加端末は同じ表示名と権限で在庫を使える', async () => {
   const newDevice = randomUUID();
   const household = legacyHome.household_id;
