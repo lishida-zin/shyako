@@ -37,14 +37,15 @@ export function connect() {
     },
     async load(id) {
       const within = table => client.from(table).select('*').eq('household_id', id)
-      const [products, movements, members, nameChanges, household] = await Promise.all([
+      const [products, movements, members, nameChanges, orderEvents, household] = await Promise.all([
         pages(() => within('products').order('name').order('id')),
         pages(() => within('movements').order('created_at', { ascending: false }).order('id', { ascending: false })),
         result(within('members').eq('active', true).order('display_name')),
         pages(() => within('name_changes').order('created_at', { ascending: false }).order('id', { ascending: false })),
+        pages(() => within('order_events').order('created_at', { ascending: false }).order('id', { ascending: false })),
         result(client.from('households').select('name').eq('id', id).maybeSingle()),
       ])
-      return { householdName: household?.name, products, movements, members, nameChanges }
+      return { householdName: household?.name, products, movements, members, nameChanges, orderEvents }
     },
     rpc(name, params) { return result(client.rpc(name, params)) },
   }
@@ -80,6 +81,7 @@ function demo() {
       { id: 'extra', created_at: new Date(sampleDate - 86400000).toISOString(), is_current: false },
     ],
     nameChanges: [],
+    orderEvents: [],
     householdName: defaultHome.name,
     responses: {},
   })
@@ -99,8 +101,8 @@ function demo() {
       return [{ ...defaultHome, name: state.householdName, display_name: state.members[0].display_name }]
     },
     async load() {
-      const { products, movements, members, nameChanges, householdName } = read()
-      return { products, movements, members, nameChanges, householdName }
+      const { products, movements, members, nameChanges, orderEvents, householdName } = read()
+      return { products, movements, members, nameChanges, orderEvents, householdName }
     },
     async rpc(name, p) {
       const state = read()
@@ -145,8 +147,10 @@ function demo() {
           if (!isLow(product)) throw new Error('PURCHASE_NOT_NEEDED')
           product.order_id = crypto.randomUUID()
           product.ordered_store = product.trip_store ?? product.default_store
+          addOrderEvent('order_placed')
         } else if (!p.p_ordered && product.order_id) {
           if (product.order_id !== p.p_order_id) throw new Error('ORDER_CHANGED')
+          addOrderEvent('order_cancelled')
           product.order_id = null
           product.ordered_store = null
         }
@@ -161,7 +165,10 @@ function demo() {
         const quantity = product.units_per_purchase ?? 1
         const price = product.default_unit_price_yen ?? null
         product.quantity += quantity
-        movement = { kind: 'purchase', quantity, purchase_total_yen: price, purchase_price_source: price == null ? null : 'registered' }
+        movement = {
+          kind: 'purchase', quantity, purchase_total_yen: price, purchase_price_source: price == null ? null : 'registered',
+          completed_order_id: name === 'record_order_delivery' ? p.p_order_id : null,
+        }
       }
       if (name === 'record_stock_batch') {
         const purchase = p.p_kind === 'purchase'
@@ -209,6 +216,13 @@ function demo() {
       if (p.p_request_id) state.responses[p.p_request_id] = response
       localStorage.setItem(storageKey, JSON.stringify(state))
       return response
+
+      function addOrderEvent(kind) {
+        state.orderEvents.unshift({
+          id: crypto.randomUUID(), kind, product_id: product.id, store_name: product.ordered_store,
+          actor_name: state.members[0].display_name, created_at: new Date().toISOString(),
+        })
+      }
 
       function addMovement(item, entry) {
         const id = crypto.randomUUID()

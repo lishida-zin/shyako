@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { filterRecords, recordPeople, recordsWithNameChanges } from '../src/record-filters.js'
+import { filterRecords, recordPeople, mergeRecords } from '../src/record-filters.js'
 
 const rows = [
   { id: '1', product_id: 'tissue', actor_name: 'ゆうすけ', kind: 'purchase', created_at: '2026-12-05T15:00:00.000Z' },
@@ -16,7 +16,7 @@ const rows = [
 
 test('名前の変更が日時順で並び、名前の変更だけを絞り込める', () => {
   const change = { id: 'rename', actor_name: 'あき', kind: 'display_name', created_at: '2026-12-06T15:00:00.001Z' }
-  const records = recordsWithNameChanges([rows[7], rows[5]], [change])
+  const records = mergeRecords([rows[7], rows[5]], [change])
   assert.deepEqual(records.map(record => record.id), ['8', 'rename', '6'])
   assert.deepEqual(filterRecords(records, { kind: 'display_name', person: 'あき' }).rows, [change])
   assert.deepEqual(filterRecords(records, { productId: 'tissue' }).rows, [rows[7], rows[5]])
@@ -51,4 +51,13 @@ test('取り消しで絞ると取り消し記録だけが出る', () => {
 
 test('記録した人の選択肢に、保存済みの名前を重複なく日本語順で出す', () => {
   assert.deepEqual(recordPeople([...rows, { actor_name: '' }, {}]), ['あき', 'はな', 'ゆうすけ'])
+})
+
+test('注文の記録は日付と商品で絞れ、受け取りにだけ届いたを使う', () => {
+  const received = { ...rows[0], id: 'received', completed_order_id: 'order' }
+  const order = { ...rows[0], id: 'order', kind: 'order_placed' }
+  const records = mergeRecords([rows[0], received], [], [order])
+  assert.deepEqual(filterRecords(records, { kind: 'order_received', productId: 'tissue' }).rows, [received])
+  assert.deepEqual(filterRecords(records, { kind: 'order_placed' }).rows, [order])
+  assert.deepEqual(filterRecords(records, { kind: 'purchase' }).rows, [rows[0]])
 })

@@ -7,7 +7,7 @@ import { fonts, isFont } from './fonts.js'
 import { makeAccessLink, readAccessLink } from './device-links.js'
 import { calendarDate, dateRange, groupShopping, historySummaryForRange, isLow, mutationQueue, purchaseSpendingByPeriod, undoPreview } from './inventory.js'
 import { createPhotoCamera, packagePhoto, readPackagePhoto, requestPhotoSuggestion } from './photo.js'
-import { filterRecords, recordPeople, recordsWithNameChanges } from './record-filters.js'
+import { filterRecords, mergeRecords, recordKind, recordPeople } from './record-filters.js'
 
 const app = document.querySelector('#app')
 const api = connect()
@@ -38,7 +38,7 @@ function applyTheme(theme) {
   document.querySelector('meta[name="theme-color"]')?.setAttribute('content', background)
 }
 const queue = mutationQueue()
-const state = { page: 'stock', stockMode: 'active', historyMode: 'records', homes: [], products: [], movements: [], members: [], nameChanges: [], statsPeriod: 'past1', recordFilters: {}, busy: false }
+const state = { page: 'stock', stockMode: 'active', historyMode: 'records', homes: [], products: [], movements: [], members: [], nameChanges: [], orderEvents: [], statsPeriod: 'past1', recordFilters: {}, busy: false }
 const labels = { stock: '在庫', shopping: '買い足し', history: '記録と集計', family: '設定' }
 const reasons = {
   BAD_INPUT: '入力した名前や数を確認してください。',
@@ -73,7 +73,8 @@ const archiveHint = '在庫画面の「アーカイブ」から戻せます。'
 const cancelledRecords = () => new Set(state.movements.filter(row => row.kind === 'undo').map(row => row.reverses))
 const movementLabel = { purchase: '買った', use: '使った', initial: 'はじめの在庫', undo: '取り消し' }
 const nameChangeLabel = { household_name: '世帯の名前を変更', display_name: '表示名を変更' }
-const recordKinds = { ...movementLabel, ...nameChangeLabel }
+const orderLabels = { order_placed: '注文済み', order_received: '届いた', order_cancelled: '注文済みを取り消した' }
+const recordKinds = { ...movementLabel, ...orderLabels, ...nameChangeLabel }
 const options = (values, selected) => values.map(([key, label]) => `<option value="${escape(key)}" ${String(key) === String(selected) ? 'selected' : ''}>${escape(label)}</option>`).join('')
 const productChoices = () => state.products.map(product => [product.id, product.name + (product.archived_at ? '（アーカイブ）' : '')])
 const periodOptions = period => `<optgroup label="今日まで">${options([['past1', '過去1か月'], ['past6', '過去半年'], ['past12', '過去1年']], period)}</optgroup><optgroup label="開始日から">${options([['from1', '指定日から1か月'], ['from6', '指定日から半年'], ['from12', '指定日から1年']], period)}</optgroup>${options([['range', '開始日と終了日を選ぶ']], period)}`
@@ -254,6 +255,37 @@ function oneProductStats(product, range) {
     </section>${spendingChart(records, range)}`
 }
 
+function spendingMix(products, total) {
+  if (total <= 0) return ''
+  const priced = products.filter(({ totals }) => totals.spending > 0)
+  const named = priced.slice(0, priced.length > 5 ? 4 : 5).map(({ product, totals }) => [product.name, totals.spending])
+  if (priced.length > 5) {
+    named.push(['その他', total - named.reduce((sum, [, value]) => sum + value, 0)])
+  }
+
+  let cursor = 0
+  const segments = named.map(([label, value], index) => {
+    const percent = value / total * 100
+    const startAt = cursor
+    cursor += percent
+    return { label, value, percent, startAt, endAt: index === named.length - 1 ? 100 : cursor, color: index + 1 }
+  })
+  const stops = segments.map(segment => `var(--mix-${segment.color}) ${segment.startAt}% ${segment.endAt}%`).join(', ')
+
+  return `<section class="panel spending-mix" aria-labelledby="spending-mix-title">
+    <h3 id="spending-mix-title">購入額の内訳</h3>
+    <p class="muted chart-note">金額を記録した購入の割合です。</p>
+    <div class="mix-layout">
+      <div class="mix-donut" style="--mix-segments:${stops}" aria-hidden="true"></div>
+      <ul class="mix-legend">${segments.map(({ label, value, percent, color }) => `<li>
+        <span class="mix-swatch" style="--swatch:var(--mix-${color})" aria-hidden="true"></span>
+        <strong>${escape(label)}</strong>
+        <span class="mix-value">${yen(value)}<span>${percent < .1 ? '0.1%未満' : `${amount.format(percent)}%`}</span></span>
+      </li>`).join('')}</ul>
+    </div>
+  </section>`
+}
+
 function allProductStats(range) {
   const recordsByProduct = new Map()
   for (const row of state.movements) {
@@ -279,6 +311,7 @@ function allProductStats(range) {
     ${household.registeredPurchases ? `<p class="muted">うち、いつもの値段で記録した分は ${yen(household.registeredSpending)}。</p>` : ''}
     ${household.unpricedPurchases ? `<p class="muted">金額が空欄の購入 ${household.unpricedPurchases}件。</p>` : ''}
     </section>
+    ${spendingMix(products, household.spending)}
     ${spendingChart(state.movements, range)}
     <h3>商品ごとの記録</h3>
     ${household.spending ? `<p class="muted chart-note">棒の長さで購入額を比べられます。${household.registeredPurchases ? 'しま模様は、いつもの値段で記録した金額です。' : ''}</p>` : ''}
@@ -296,7 +329,7 @@ function allProductStats(range) {
 
 function historyRecords() {
   const { period = 'all', start = calendarDate(), end = calendarDate(), productId = '', person = '', kind = '' } = state.recordFilters
-  const records = recordsWithNameChanges(state.movements, state.nameChanges)
+  const records = mergeRecords(state.movements, state.nameChanges, state.orderEvents)
   const { rows, invalidRange } = filterRecords(records, { productId, person, kind, period, start, end })
   const undone = cancelledRecords()
   const filterCount = [period !== 'all', productId, person, kind].filter(Boolean).length
@@ -319,11 +352,16 @@ function historyRecords() {
         <div><dt>新しい名前</dt><dd>${escape(record.new_name)}</dd></div></dl>
         <span class="muted">${at}　${escape(record.actor_name)}</span></div></li>`
       const item = productById(record.product_id)
-      const kind = movementLabel[record.kind]
+      const kindId = recordKind(record)
+      const kind = recordKinds[kindId]
       const canOpen = item && undoPreview(record, item.quantity, undone)
       const price = record.purchase_total_yen == null ? '' : `<span>${yen(record.purchase_total_yen)}${record.purchase_price_source === 'registered' ? '（いつもの値段）' : ''}</span>`
       return `<li class="row" id="record-${escape(record.id)}" tabindex="-1"><div class="movement-details"><strong>${escape(item?.name)}</strong>
-        <div class="movement-amount"><span>${record.quantity}${escape(item?.unit)}</span><span class="record-kind" data-kind="${record.kind}">${kind}${undone.has(record.id) ? '（取り消し済み）' : ''}</span>${price}</div>
+        <div class="movement-amount">
+          ${record.quantity != null ? `<span>${record.quantity}${escape(item?.unit)}</span>` : ''}
+          <span class="record-kind" data-kind="${kindId}">${kind}${undone.has(record.id) ? '（取り消し済み）' : ''}</span>
+          ${record.store_name ? `<span>${escape(record.store_name)}</span>` : ''}${price}
+        </div>
         <span class="muted">${at}　${escape(record.actor_name)}</span></div>
         ${canOpen ? button('記録を取り消す', 'review-undo', record.id, 'danger-outline', `${item.name}の「${kind}」を取り消す。${at}`) : ''}</li>`
     }).join('')}</ul>` : `<p class="panel">${filterCount ? 'この条件に合う記録はありません。' : 'まだ記録がありません。'}</p>`}`
@@ -436,7 +474,7 @@ async function setHome(id, explicit = false) {
   const home = state.homes.find(item => item.id === selected) || state.homes[0]
   if (home && !api.isDemo) localStorage.setItem('shyako-active-home', home.id)
   if (explicit || home?.id !== state.home?.id) {
-    Object.assign(state, { page: 'stock', stockMode: 'active', recordFilters: {}, statsProduct: '', products: [], movements: [], members: [], nameChanges: [], pending: null })
+    Object.assign(state, { page: 'stock', stockMode: 'active', recordFilters: {}, statsProduct: '', products: [], movements: [], members: [], nameChanges: [], orderEvents: [], pending: null })
     show('')
   }
   state.home = home
@@ -500,7 +538,7 @@ function reviewUndo(id) {
   const impact = preview.blocked
     ? `<p class="undo-warning">${preview.after < 0 ? 'この購入を取り消すには、今の在庫が足りません。' : '取り消すと、登録できる在庫の上限を超えます。'}</p><p>今の在庫は${preview.before}${unit}です。</p>`
     : `<p>のこりが <strong>${preview.before}${unit} から ${preview.after}${unit}</strong> になります。</p>`
-  const form = modal('この記録を取り消しますか？', `<div class="undo-record"><strong>${escape(product.name)}</strong><br>${movementLabel[record.kind]}　${record.quantity}${unit}${price}<br><span class="muted">${date.format(new Date(record.created_at))}　${escape(record.actor_name)}</span></div>${impact}`, preview.blocked ? null : '取り消しを確定', true)
+  const form = modal('この記録を取り消しますか？', `<div class="undo-record"><strong>${escape(product.name)}</strong><br>${recordKinds[recordKind(record)]}　${record.quantity}${unit}${price}<br><span class="muted">${date.format(new Date(record.created_at))}　${escape(record.actor_name)}</span></div>${impact}`, preview.blocked ? null : '取り消しを確定', true)
   form.querySelector('[data-action="close"]').focus()
   if (!preview.blocked) formAction(form, () => send(queue.prepare('undo_stock', { p_movement_id: id }), value => ({
     text: `${product.name}の記録を取り消しました。のこり${value.quantity}${product.unit}。`,

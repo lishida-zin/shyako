@@ -1,8 +1,12 @@
 import { dateRange } from './inventory.js'
 
-export function recordsWithNameChanges(movements, nameChanges) {
-  if (!nameChanges.length) return movements
-  return [...movements, ...nameChanges].sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))
+export function mergeRecords(movements, ...changes) {
+  if (!changes.some(rows => rows.length)) return movements
+  return movements.concat(...changes).sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))
+}
+
+export function recordKind(record) {
+  return record.completed_order_id ? 'order_received' : record.kind
 }
 
 export function filterRecords(records, {
@@ -14,7 +18,7 @@ export function filterRecords(records, {
   const rows = records.filter(record => {
     if (productId && record.product_id !== productId) return false
     if (person && record.actor_name !== person) return false
-    if (kind && record.kind !== kind) return false
+    if (kind && recordKind(record) !== kind) return false
     if (!range) return true
 
     const timestamp = Date.parse(record.created_at)

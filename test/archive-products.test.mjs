@@ -177,4 +177,19 @@ test('注文済みは在庫を増やさず、受け取り時に一度だけ在�
   await assert.rejects(rpc(owner, 'set_product_order', id, false, first), /ORDER_CHANGED/)
   assert.deepEqual(await rpc(owner, 'set_product_order', id, false, next), { order_id: null })
   assert.equal((await readProduct(id)).quantity, 0)
+  const audit = tx => tx.query(
+    'select order_id, actor_name, kind, store_name from public.order_events where product_id=$1 order by created_at',
+    [id]
+  )
+  assert.deepEqual((await asUser(member, audit)).rows, [
+    { order_id: first, actor_name: '管理者', kind: 'order_placed', store_name: 'Amazon' },
+    { order_id: next, actor_name: '管理者', kind: 'order_placed', store_name: '楽天' },
+    { order_id: next, actor_name: '管理者', kind: 'order_cancelled', store_name: '楽天' },
+  ])
+  assert.deepEqual((await asUser(outsider, audit)).rows, [])
+  const deliveries = await asUser(owner, tx => tx.query(
+    'select kind, actor_name, completed_order_id from public.movements where product_id=$1 and completed_order_id is not null',
+    [id]
+  ))
+  assert.deepEqual(deliveries.rows, [{ kind: 'purchase', actor_name: '家族', completed_order_id: first }])
 })
